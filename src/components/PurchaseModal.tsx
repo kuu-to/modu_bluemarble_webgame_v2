@@ -216,7 +216,11 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           {/* Rule note badge */}
           <div className="px-3 py-1.5 rounded-xl bg-slate-800/90 border border-slate-700 text-[11px] text-slate-300 flex items-center gap-1.5">
             <AlertCircle className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span>건물 건설 순서: <strong>별장 ➔ 빌딩 ➔ 호텔 ➔ 랜드마크</strong> (순차 준수)</span>
+            {isSpecial ? (
+              <span>특수 지역 규칙: <strong>최초 땅 매입</strong> 후 재방문 시 바로 <strong>랜드마크</strong> 건설 가능</span>
+            ) : (
+              <span>건물 건설 순서: <strong>별장 ➔ 빌딩 ➔ 호텔 ➔ 랜드마크</strong> (순차 준수)</span>
+            )}
           </div>
 
           {/* Base Land item */}

@@ -1734,7 +1734,7 @@ export default function App() {
 
       // My Land
       if (cellState.owner === player.id) {
-        if (!cellState.buildings.isLandmark && !space.isSpecialLand) {
+        if (!cellState.buildings.isLandmark) {
           setActiveModal('purchase');
           broadcastSyncState({ activeModal: 'purchase' });
         } else {
