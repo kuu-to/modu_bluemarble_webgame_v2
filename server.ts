@@ -56,6 +56,17 @@ async function startServer() {
   });
 
   const rooms = new Map<string, RoomData>();
+  const waitingDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearWaitingCleanupTimer(roomId: string, token?: string) {
+    if (!token) return;
+    const key = `${roomId}:${token}`;
+    const existing = waitingDisconnectTimers.get(key);
+    if (existing) {
+      clearTimeout(existing);
+      waitingDisconnectTimers.delete(key);
+    }
+  }
 
   // API Routes
   app.get('/api/health', (req, res) => {
@@ -220,10 +231,10 @@ async function startServer() {
 
       if (room.status === 'in_game') {
         // Reconnection match logic:
-        // 1. By exact playerToken
-        let existingIdx = -1;
-        if (payload.playerToken) {
-          existingIdx = room.players.findIndex(p => p.token === payload.playerToken);
+        // 1. Same live socket OR exact playerToken of a disconnected slot
+        let existingIdx = room.players.findIndex(p => p.socketId === socket.id);
+        if (existingIdx === -1 && payload.playerToken) {
+          existingIdx = room.players.findIndex(p => !p.connected && p.token === payload.playerToken);
         }
         // 2. By disconnected playerName match
         if (existingIdx === -1 && payload.playerName?.trim()) {
@@ -279,14 +290,16 @@ async function startServer() {
         return;
       }
 
-      // If room is in waiting status: only match same socket or exact token (never match another active player by name!)
+      // If room is in waiting status: only match same socket, or disconnected slot with exact token.
+      // NEVER hijack a currently connected player on another socket!
       let existingWaitingIdx = room.players.findIndex(p => p.socketId === socket.id);
       if (existingWaitingIdx === -1 && payload.playerToken) {
-        existingWaitingIdx = room.players.findIndex(p => p.token === payload.playerToken);
+        existingWaitingIdx = room.players.findIndex(p => !p.connected && p.token === payload.playerToken);
       }
 
       if (existingWaitingIdx !== -1) {
         const targetPlayer = room.players[existingWaitingIdx];
+        clearWaitingCleanupTimer(targetRoomId, targetPlayer.token);
         targetPlayer.socketId = socket.id;
         targetPlayer.connected = true;
         currentRoomId = targetRoomId;
@@ -402,9 +415,12 @@ async function startServer() {
 
       room.lastActivity = Date.now();
 
-      // Find player by exact token first; fallback by index/name ONLY for disconnected slots
-      let matchedIdx = -1;
-      if (payload.playerToken) {
+      // Find player by same socket or disconnected token first; fallback by index/name ONLY for disconnected slots
+      let matchedIdx = room.players.findIndex(p => p.socketId === socket.id);
+      if (matchedIdx === -1 && payload.playerToken) {
+        matchedIdx = room.players.findIndex(p => !p.connected && p.token === payload.playerToken);
+      }
+      if (matchedIdx === -1 && payload.playerToken) {
         matchedIdx = room.players.findIndex(p => p.token === payload.playerToken);
       }
       if (
@@ -433,6 +449,7 @@ async function startServer() {
       }
 
       const p = room.players[matchedIdx];
+      clearWaitingCleanupTimer(targetRoomId, p.token);
       p.socketId = socket.id;
       p.connected = true;
       if (payload.playerToken) {
@@ -454,9 +471,9 @@ async function startServer() {
       }
 
       io.to(targetRoomId).emit('room_updated', room);
-      io.to(targetRoomId).emit('player_reconnected', { playerIndex: matchedIdx, playerName: p.name });
 
       if (room.status === 'in_game') {
+        io.to(targetRoomId).emit('player_reconnected', { playerIndex: matchedIdx, playerName: p.name });
         // Trigger other player to send latest snapshot
         socket.to(targetRoomId).emit('request_state_sync');
         if (room.gameState) {
@@ -655,24 +672,48 @@ async function startServer() {
       }
     });
 
-    // Leave Room
+    // Leave Room (explicit user action)
     socket.on('leave_room', (payload: { roomId: string }) => {
       if (!payload.roomId) return;
-      handlePlayerExit(socket, payload.roomId.toUpperCase());
+      handlePlayerExit(socket, payload.roomId.toUpperCase(), true);
+      if (currentRoomId === payload.roomId.toUpperCase()) {
+        currentRoomId = null;
+      }
     });
 
     socket.on('disconnect', () => {
       if (currentRoomId) {
-        handlePlayerExit(socket, currentRoomId);
+        handlePlayerExit(socket, currentRoomId, false);
       }
     });
 
-    function handlePlayerExit(clientSocket: Socket, roomId: string) {
+    function removeWaitingPlayer(roomId: string, token: string, socketId?: string) {
+      const room = rooms.get(roomId);
+      if (!room || room.status !== 'waiting') return;
+      const target = room.players.find(p => (socketId ? p.socketId === socketId : p.token === token));
+      if (!target) return;
+
+      room.players = room.players.filter(p => p !== target);
+      if (room.players.length === 0) {
+        rooms.delete(roomId);
+      } else {
+        if (target.isHost && room.players[0]) {
+          room.players[0].isHost = true;
+          room.players[0].playerIndex = 0;
+          room.players[0].isReady = true;
+        }
+        io.to(roomId).emit('room_updated', room);
+      }
+    }
+
+    function handlePlayerExit(clientSocket: Socket, roomId: string, explicitLeave: boolean) {
       const room = rooms.get(roomId);
       if (!room) return;
 
       const leavingPlayer = room.players.find(p => p.socketId === clientSocket.id);
       if (!leavingPlayer) return;
+
+      clearWaitingCleanupTimer(roomId, leavingPlayer.token);
 
       if (room.status === 'in_game') {
         leavingPlayer.connected = false;
@@ -680,20 +721,23 @@ async function startServer() {
           playerIndex: leavingPlayer.playerIndex,
           playerName: leavingPlayer.name,
         });
+      } else if (explicitLeave) {
+        removeWaitingPlayer(roomId, leavingPlayer.token, clientSocket.id);
       } else {
-        // In waiting room
-        room.players = room.players.filter(p => p.socketId !== clientSocket.id);
-        if (room.players.length === 0) {
-          rooms.delete(roomId);
-        } else {
-          // If host left, promote remaining player to host
-          if (leavingPlayer.isHost && room.players[0]) {
-            room.players[0].isHost = true;
-            room.players[0].playerIndex = 0;
-            room.players[0].isReady = true;
+        // Transient disconnect in waiting room: keep room alive for 120s so host/guest can switch apps or refresh
+        leavingPlayer.connected = false;
+        io.to(roomId).emit('room_updated', room);
+        const timerKey = `${roomId}:${leavingPlayer.token}`;
+        const timer = setTimeout(() => {
+          waitingDisconnectTimers.delete(timerKey);
+          const latestRoom = rooms.get(roomId);
+          if (!latestRoom || latestRoom.status !== 'waiting') return;
+          const p = latestRoom.players.find(pl => pl.token === leavingPlayer.token && !pl.connected);
+          if (p) {
+            removeWaitingPlayer(roomId, p.token, p.socketId);
           }
-          io.to(roomId).emit('room_updated', room);
-        }
+        }, 120 * 1000);
+        waitingDisconnectTimers.set(timerKey, timer);
       }
       clientSocket.leave(roomId);
     }

@@ -21,6 +21,16 @@ export interface SavedUserProfile {
   color: string;
 }
 
+export function createFreshPlayerToken(): string {
+  const token = `ptok_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+  try {
+    sessionStorage.setItem(TAB_TOKEN_KEY, token);
+  } catch {
+    // Ignore storage failure
+  }
+  return token;
+}
+
 export function getOrCreateTabToken(): string {
   try {
     let token = sessionStorage.getItem(TAB_TOKEN_KEY);
@@ -75,6 +85,11 @@ export function getSavedGameSession(): SavedGameSession | null {
     const raw = localStorage.getItem(GAME_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedGameSession;
+    // Only restore in-game sessions from shared localStorage
+    if (parsed.status !== 'in_game') {
+      localStorage.removeItem(GAME_SESSION_KEY);
+      return null;
+    }
     // Expire sessions older than 4 hours
     if (Date.now() - (parsed.timestamp || 0) > 4 * 60 * 60 * 1000) {
       clearGameSession();
@@ -109,7 +124,11 @@ export function saveGameSession(session: Omit<SavedGameSession, 'timestamp'>): v
     };
     const serialized = JSON.stringify(fullSession);
     sessionStorage.setItem(TAB_SESSION_KEY, serialized);
-    localStorage.setItem(GAME_SESSION_KEY, serialized);
+    if (session.status === 'in_game') {
+      localStorage.setItem(GAME_SESSION_KEY, serialized);
+    } else {
+      localStorage.removeItem(GAME_SESSION_KEY);
+    }
   } catch {
     // Ignore storage failure
   }
@@ -153,13 +172,13 @@ export function getSocket(code?: string): Socket {
           auth: { code: authCode },
           reconnectionAttempts: 15,
           reconnectionDelay: 1000,
-          transports: ['websocket', 'polling'],
+          transports: ['polling', 'websocket'],
         })
       : io({
           auth: { code: authCode },
           reconnectionAttempts: 15,
           reconnectionDelay: 1000,
-          transports: ['websocket', 'polling'],
+          transports: ['polling', 'websocket'],
         });
   }
   return socketInstance;

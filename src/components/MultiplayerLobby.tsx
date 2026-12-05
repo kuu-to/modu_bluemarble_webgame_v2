@@ -52,7 +52,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   errorMessage
 }) => {
   const [activeTab, setActiveTab] = useState<'create' | 'join'>('create');
-  const [inputRoomCode, setInputRoomCode] = useState<string>(savedSession?.roomId || '');
+  const [inputRoomCode, setInputRoomCode] = useState<string>('');
   const [customRoomCode, setCustomRoomCode] = useState<string>('');
   const [gameSpeed, setGameSpeed] = useState<'normal' | 'fast' | 'turbo'>('normal');
   const [timeLimit, setTimeLimit] = useState<number>(60);
@@ -83,9 +83,13 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputRoomCode.trim()) return;
+    const normalizedCode = inputRoomCode
+      .replace(/방\s*코드\s*:?/gi, '')
+      .trim()
+      .toUpperCase();
+    if (!normalizedCode) return;
     soundManager.playDiceRoll(200);
-    onJoinRoom(inputRoomCode.trim().toUpperCase());
+    onJoinRoom(normalizedCode);
   };
 
   return (

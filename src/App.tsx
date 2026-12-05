@@ -47,6 +47,7 @@ import {
   saveGameSession,
   clearGameSession,
   getOrCreateTabToken,
+  createFreshPlayerToken,
   setTabToken,
   getSavedUserProfile,
   saveSavedUserProfile,
@@ -190,6 +191,7 @@ export default function App() {
   const currentRoomRef = useRef<WaitingRoomData | null>(null);
   const isMultiplayerRef = useRef<boolean>(isMultiplayer);
   const myPlayerIndexRef = useRef<number>(myPlayerIndex);
+  const handledInviteRoomRef = useRef<string | null>(null);
 
   useEffect(() => { playersRef.current = players; }, [players]);
   useEffect(() => { cellsRef.current = cells; }, [cells]);
@@ -509,9 +511,17 @@ export default function App() {
       setSocketConnected(true);
       setLobbyError(null);
 
-      // Re-attach socket to active room ONLY if THIS tab has an active room or tab-scoped in-game session
+      // Re-attach socket to active room ONLY if socket is not already bound to the room in state,
+      // or if this tab has a persisted in-game session after a reload.
       const tabSession = getTabGameSession();
       const currentActiveRoom = currentRoomRef.current;
+      const alreadyBoundToRoom = Boolean(
+        currentActiveRoom &&
+        socket.id &&
+        currentActiveRoom.players.some(p => p.socketId === socket.id)
+      );
+      if (alreadyBoundToRoom) return;
+
       const rId = currentActiveRoom?.id || tabSession?.roomId;
       const tok = playerTokenRef.current || tabSession?.playerToken;
       const pIdx = currentActiveRoom ? myPlayerIndexRef.current : tabSession?.playerIndex;
@@ -551,6 +561,13 @@ export default function App() {
               });
               setSavedSession(getSavedGameSession());
             }
+          } else if (currentActiveRoom && currentActiveRoom.status === 'waiting') {
+            setCurrentRoom(null);
+            setIsMultiplayer(false);
+            clearGameSession();
+            setSavedSession(getSavedGameSession());
+            setAppScreen('lobby');
+            setLobbyError(res?.error || '대기실 연결이 만료되었습니다. 새 방을 만들거나 다시 입장해주세요.');
           }
         });
       }
@@ -560,17 +577,21 @@ export default function App() {
       setSocketConnected(false);
     }
 
+    function onConnectError() {
+      setSocketConnected(false);
+      setIsLobbyLoading(false);
+    }
+
     function onRoomUpdated(updatedRoom: WaitingRoomData) {
       setCurrentRoom(updatedRoom);
-      const myInRoom = updatedRoom.players.find(
-        p => (playerTokenRef.current && p.token === playerTokenRef.current) || p.socketId === socket.id
-      );
+      const myInRoom = updatedRoom.players.find(p => p.socketId === socket.id)
+        || updatedRoom.players.find(p => playerTokenRef.current && p.token === playerTokenRef.current);
       if (myInRoom) {
         setMyPlayerIndex(myInRoom.playerIndex);
         myPlayerIndexRef.current = myInRoom.playerIndex;
       }
-      if (updatedRoom.players.length === 2 && isMultiplayerRef.current) {
-        setOpponentConnected(true);
+      if (isMultiplayerRef.current) {
+        setOpponentConnected(updatedRoom.players.every(p => p.connected));
       }
     }
 
@@ -601,16 +622,15 @@ export default function App() {
       setIsMultiplayer(true);
       setOpponentConnected(true);
 
-      const meInRoom = data.room.players.find(
-        p => (playerTokenRef.current && p.token === playerTokenRef.current) || p.socketId === socket.id
-      );
+      const meInRoom = data.room.players.find(p => p.socketId === socket.id)
+        || data.room.players.find(p => playerTokenRef.current && p.token === playerTokenRef.current);
       const resolvedMyIndex = meInRoom ? meInRoom.playerIndex : myPlayerIndexRef.current;
       setMyPlayerIndex(resolvedMyIndex);
       myPlayerIndexRef.current = resolvedMyIndex;
 
       saveGameSession({
         roomId: data.room.id,
-        playerToken: playerTokenRef.current || '',
+        playerToken: playerTokenRef.current || meInRoom?.token || '',
         playerIndex: resolvedMyIndex,
         playerName: meInRoom?.name || myProfile.name,
         playerColor: meInRoom?.color || myProfile.color,
@@ -778,6 +798,7 @@ export default function App() {
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
+    socket.on('connect_error', onConnectError);
     socket.on('room_updated', onRoomUpdated);
     socket.on('player_disconnected', onPlayerDisconnected);
     socket.on('player_reconnected', onPlayerReconnected);
@@ -798,6 +819,7 @@ export default function App() {
     return () => {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
+      socket.off('connect_error', onConnectError);
       socket.off('room_updated', onRoomUpdated);
       socket.off('player_disconnected', onPlayerDisconnected);
       socket.off('player_reconnected', onPlayerReconnected);
@@ -817,8 +839,14 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
-    if (roomParam && appScreen === 'lobby' && socketConnected) {
-      handleJoinRoom(roomParam);
+    const normalizedRoom = roomParam ? roomParam.trim().toUpperCase() : '';
+    if (normalizedRoom && appScreen === 'lobby' && socketConnected && handledInviteRoomRef.current !== normalizedRoom) {
+      handledInviteRoomRef.current = normalizedRoom;
+      params.delete('room');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      handleJoinRoom(normalizedRoom);
       return;
     }
 
@@ -2404,23 +2432,56 @@ export default function App() {
     setAppScreen('playing');
   };
 
+  // Helper to ensure socket is connected before emitting lobby actions with timeout
+  const emitLobbyRequest = (event: string, payload: any, onResponse: (err: any, res: any) => void) => {
+    const socket = getSocket('964');
+    const runEmit = () => {
+      socket.timeout(6000).emit(event, payload, onResponse);
+    };
+
+    if (socket.connected) {
+      runEmit();
+      return;
+    }
+
+    socket.connect();
+    let settled = false;
+    const waitTimer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      socket.off('connect', onReady);
+      onResponse(new Error('CONNECT_TIMEOUT'), null);
+    }, 5000);
+
+    const onReady = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(waitTimer);
+      runEmit();
+    };
+    socket.once('connect', onReady);
+  };
+
   // Lobby Handlers
   const handleCreateRoom = (customCode?: string, config?: any) => {
     setIsLobbyLoading(true);
     setLobbyError(null);
-    const socket = getSocket('964');
-    const tabToken = getOrCreateTabToken();
-    playerTokenRef.current = tabToken;
+    const freshToken = createFreshPlayerToken();
+    playerTokenRef.current = freshToken;
 
-    socket.emit('create_room', {
+    emitLobbyRequest('create_room', {
       accessCode: '964',
-      customRoomId: customCode,
+      customRoomId: customCode?.trim().toUpperCase(),
       playerName: myProfile.name,
       playerColor: myProfile.color,
-      playerToken: tabToken,
+      playerToken: freshToken,
       config,
-    }, (res: any) => {
+    }, (err: any, res: any) => {
       setIsLobbyLoading(false);
+      if (err) {
+        setLobbyError('서버 연결 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.');
+        return;
+      }
       if (res?.success) {
         setCurrentRoom(res.room);
         setMyPlayerIndex(0);
@@ -2433,7 +2494,7 @@ export default function App() {
         setAppScreen('waiting');
         saveGameSession({
           roomId: res.roomId,
-          playerToken: res.playerToken || tabToken,
+          playerToken: res.playerToken || freshToken,
           playerIndex: 0,
           playerName: myProfile.name,
           playerColor: myProfile.color,
@@ -2447,20 +2508,32 @@ export default function App() {
   };
 
   const handleJoinRoom = (roomId: string) => {
+    const normalizedRoomId = (roomId || '')
+      .replace(/방\s*코드\s*:?/gi, '')
+      .trim()
+      .toUpperCase();
+    if (!normalizedRoomId) {
+      setLobbyError('방 코드를 입력해주세요.');
+      return;
+    }
+
     setIsLobbyLoading(true);
     setLobbyError(null);
-    const socket = getSocket('964');
-    const tabToken = getOrCreateTabToken();
-    playerTokenRef.current = tabToken;
+    const freshToken = createFreshPlayerToken();
+    playerTokenRef.current = freshToken;
 
-    socket.emit('join_room', {
+    emitLobbyRequest('join_room', {
       accessCode: '964',
-      roomId,
+      roomId: normalizedRoomId,
       playerName: myProfile.name,
       playerColor: myProfile.color,
-      playerToken: tabToken,
-    }, (res: any) => {
+      playerToken: freshToken,
+    }, (err: any, res: any) => {
       setIsLobbyLoading(false);
+      if (err) {
+        setLobbyError('서버 연결 시간이 초과되었습니다. 네트워크 상태를 확인하고 다시 시도해주세요.');
+        return;
+      }
       if (res?.success) {
         setCurrentRoom(res.room);
         setMyPlayerIndex(res.myPlayerIndex);
@@ -2482,7 +2555,7 @@ export default function App() {
           setAppScreen('playing');
           saveGameSession({
             roomId: res.roomId,
-            playerToken: res.playerToken || tabToken,
+            playerToken: res.playerToken || freshToken,
             playerIndex: res.myPlayerIndex,
             playerName: resolvedName,
             playerColor: resolvedColor,
@@ -2505,7 +2578,7 @@ export default function App() {
           setAppScreen('waiting');
           saveGameSession({
             roomId: res.roomId,
-            playerToken: res.playerToken || tabToken,
+            playerToken: res.playerToken || freshToken,
             playerIndex: res.myPlayerIndex,
             playerName: resolvedName,
             playerColor: resolvedColor,
@@ -2522,15 +2595,18 @@ export default function App() {
   const handleReconnectSession = (sessionToReconnect: SavedGameSession) => {
     setIsLobbyLoading(true);
     setLobbyError(null);
-    const socket = getSocket('964');
 
-    socket.emit('reconnect_room', {
+    emitLobbyRequest('reconnect_room', {
       roomId: sessionToReconnect.roomId,
       playerToken: sessionToReconnect.playerToken,
       playerIndex: sessionToReconnect.playerIndex,
       playerName: sessionToReconnect.playerName || myProfile.name,
-    }, (res: any) => {
+    }, (err: any, res: any) => {
       setIsLobbyLoading(false);
+      if (err) {
+        setLobbyError('서버 연결 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.');
+        return;
+      }
       if (res?.success) {
         setCurrentRoom(res.room);
         setMyPlayerIndex(res.myPlayerIndex);

@@ -80,10 +80,32 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [room.messages]);
 
+  const copyToClipboard = async (text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    } catch {
+      // Ignore copy failure
+    }
+  };
+
   const handleCopyCode = () => {
     soundManager.playTilePass();
-    const textToCopy = room.id;
-    navigator.clipboard.writeText(textToCopy);
+    void copyToClipboard(room.id);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -91,7 +113,7 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
   const handleCopyLink = () => {
     soundManager.playTilePass();
     const url = `${window.location.origin}${window.location.pathname}?room=${room.id}`;
-    navigator.clipboard.writeText(url);
+    void copyToClipboard(url);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
