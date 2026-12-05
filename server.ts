@@ -194,6 +194,7 @@ async function startServer() {
       rooms.set(roomId, newRoom);
       currentRoomId = roomId;
       socket.join(roomId);
+      console.log(`[ROOM] create_room ${roomId} host=${hostPlayer.name} socket=${socket.id}`);
 
       if (typeof callback === 'function') {
         callback({ success: true, roomId, room: newRoom, myPlayerIndex: 0, playerToken: hostToken });
@@ -319,10 +320,11 @@ async function startServer() {
       }
 
       if (room.players.length >= 2) {
-        // If a player disconnected in waiting room, allow takeover
-        const disconnectedIdx = room.players.findIndex(p => !p.connected);
-        if (disconnectedIdx !== -1) {
-          const targetPlayer = room.players[disconnectedIdx];
+        // Only allow taking over a disconnected guest slot (never hijack host slot via join_room)
+        const disconnectedGuestIdx = room.players.findIndex(p => !p.connected && !p.isHost);
+        if (disconnectedGuestIdx !== -1) {
+          const targetPlayer = room.players[disconnectedGuestIdx];
+          clearWaitingCleanupTimer(targetRoomId, targetPlayer.token);
           targetPlayer.socketId = socket.id;
           targetPlayer.connected = true;
           targetPlayer.name = payload.playerName?.trim() || targetPlayer.name;
@@ -331,6 +333,7 @@ async function startServer() {
           }
           currentRoomId = targetRoomId;
           socket.join(targetRoomId);
+          console.log(`[ROOM] join_room takeover guest ${targetRoomId} idx=${targetPlayer.playerIndex} socket=${socket.id}`);
 
           if (typeof callback === 'function') {
             callback({
@@ -380,6 +383,7 @@ async function startServer() {
       room.players.push(guestPlayer);
       currentRoomId = targetRoomId;
       socket.join(targetRoomId);
+      console.log(`[ROOM] join_room guest ${targetRoomId} idx=1 name=${guestPlayer.name} socket=${socket.id}`);
 
       room.messages.push({
         id: `msg_join_${Date.now()}`,
@@ -415,7 +419,7 @@ async function startServer() {
 
       room.lastActivity = Date.now();
 
-      // Find player by same socket or disconnected token first; fallback by index/name ONLY for disconnected slots
+      // Match strictly by same socket, matching playerToken, or explicit disconnected playerIndex
       let matchedIdx = room.players.findIndex(p => p.socketId === socket.id);
       if (matchedIdx === -1 && payload.playerToken) {
         matchedIdx = room.players.findIndex(p => !p.connected && p.token === payload.playerToken);
@@ -431,14 +435,10 @@ async function startServer() {
       ) {
         matchedIdx = payload.playerIndex;
       }
-      if (matchedIdx === -1 && payload.playerName?.trim()) {
+      if (matchedIdx === -1 && typeof payload.playerIndex !== 'number' && payload.playerName?.trim()) {
         matchedIdx = room.players.findIndex(
           p => !p.connected && p.name.trim().toLowerCase() === payload.playerName?.trim().toLowerCase()
         );
-      }
-      if (matchedIdx === -1) {
-        // Fallback: any disconnected player
-        matchedIdx = room.players.findIndex(p => !p.connected);
       }
 
       if (matchedIdx === -1) {
@@ -449,6 +449,7 @@ async function startServer() {
       }
 
       const p = room.players[matchedIdx];
+      console.log(`[ROOM] reconnect_room ${targetRoomId} idx=${matchedIdx} socket=${socket.id}`);
       clearWaitingCleanupTimer(targetRoomId, p.token);
       p.socketId = socket.id;
       p.connected = true;
