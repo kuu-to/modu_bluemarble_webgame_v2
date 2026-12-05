@@ -227,6 +227,26 @@ export default function App() {
     if (incomingState.activePlayerIndex !== undefined) {
       setActivePlayerIndex(incomingState.activePlayerIndex);
       activePlayerIndexRef.current = incomingState.activePlayerIndex;
+
+      // If it is now my turn, make sure busy and rolling states are cleared so roll button is never stuck
+      const isNowMyTurn = !isMultiplayerRef.current || (incomingState.activePlayerIndex === myPlayerIndexRef.current);
+      if (isNowMyTurn) {
+        setIsTurnBusy(false);
+        setIsRolling(false);
+        setIsTumbling(false);
+        const me = (incomingState.players || playersRef.current)[incomingState.activePlayerIndex];
+        if (me && me.islandTurnsLeft > 0) {
+          setActiveModal('island');
+        } else if (activeModal !== 'game_over') {
+          setActiveModal(null);
+        }
+      } else {
+        // Opponent turn
+        if (activeModal !== 'game_over') {
+          setActiveModal(null);
+        }
+        setIsTurnBusy(false);
+      }
     }
     if (incomingState.turnCount !== undefined) {
       setTurnCount(incomingState.turnCount);
@@ -688,8 +708,9 @@ export default function App() {
       isDouble: boolean;
       doubleCount: number;
       playerIndex: number;
+      isIslandEscape?: boolean;
     }) {
-      executeRemoteRollAnimation(payload.dice, payload.isDouble, payload.doubleCount, payload.playerIndex);
+      executeRemoteRollAnimation(payload.dice, payload.isDouble, payload.doubleCount, payload.playerIndex, payload.isIslandEscape);
     }
 
     function onGameStateSynced(incomingState: any) {
@@ -892,10 +913,9 @@ export default function App() {
         }
       }
 
-      if (!nextPlayer.isAI && nextPlayer.islandTurnsLeft > 0) {
-        // Trapped in island
-        const isMe = !isMultiplayerRef.current || (myPlayerIndexRef.current === nextIdx);
-        if (isMe) {
+      const isMe = !isMultiplayerRef.current || (myPlayerIndexRef.current === nextIdx);
+      if (isMe) {
+        if (nextPlayer.islandTurnsLeft > 0) {
           setIsTurnBusy(true);
           registerTimer(() => {
             if (turnSeqRef.current === currentSeq) {
@@ -904,7 +924,14 @@ export default function App() {
               broadcastSyncState({ activeModal: 'island' });
             }
           }, speedConfig.bannerDurationMs, currentSeq);
+        } else {
+          setActiveModal(null);
+          setIsTurnBusy(false);
         }
+      } else {
+        // Player ending turn is not busy
+        setActiveModal(null);
+        setIsTurnBusy(false);
       }
     }
 
@@ -912,13 +939,16 @@ export default function App() {
     setTurnBannerVisible(true);
     registerTimer(() => setTurnBannerVisible(false), speedConfig.bannerDurationMs, currentSeq);
 
-    if (!(!nextPlayer.isAI && nextPlayer.islandTurnsLeft > 0)) {
-      setIsTurnBusy(false);
-    }
+    // CRITICAL: Always reset busy & rolling states for the player finishing their turn
+    setIsTurnBusy(false);
+    setIsRolling(false);
+    setIsTumbling(false);
 
     broadcastSyncState({
       activePlayerIndex: nextIdx,
-      activeModal: null,
+      activeModal: (nextPlayer && nextPlayer.islandTurnsLeft > 0) ? 'island' : null,
+      activeObserverModal: (nextPlayer && nextPlayer.islandTurnsLeft > 0) ? 'island' : null,
+      activeObserverDetail: (nextPlayer && nextPlayer.islandTurnsLeft > 0) ? `${nextPlayer.name}님이 무인도 탈출 작전을 선택하고 있습니다.` : '',
     });
   };
 
@@ -991,7 +1021,8 @@ export default function App() {
     dice: [number, number],
     isDoubleVal: boolean,
     doubleCountVal: number,
-    playerIdx: number
+    playerIdx: number,
+    isIslandEscape?: boolean
   ) => {
     setIsTurnBusy(true);
     setIsRolling(true);
@@ -1020,6 +1051,52 @@ export default function App() {
 
         const total = dice[0] + dice[1];
         const activeP = playersRef.current[playerIdx];
+
+        if (isIslandEscape) {
+          if (isDoubleVal) {
+            soundManager.playDoubleBonus();
+            if (activeP) {
+              addLog(activeP.id, `🎯 [무인도 탈출] ${activeP.name} 주사위 [${dice[0]}, ${dice[1]}] 더블 성공! 즉시 탈출하여 ${total}칸 전진합니다!`, 'event');
+              triggerBroadcast({
+                category: 'island',
+                playerId: activeP.id,
+                playerName: activeP.name,
+                playerColor: activeP.color,
+                isAI: activeP.isAI,
+                title: `🎯 [무인도 탈출] 더블 [${dice[0]}, ${dice[1]}] 성공!`,
+                detail: `${activeP.name}님이 주사위 더블로 극적으로 탈출하여 ${total}칸 전진합니다!`,
+                badge: `더블 탈출 (${total}칸)`,
+                badgeColor: 'amber',
+              });
+              setPlayers(prev => prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: 0 } : p));
+              playersRef.current = playersRef.current.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: 0 } : p);
+            }
+            // Move token
+            movePlayerStepByStep(activeP, total, turnSeqRef.current, false, true);
+          } else {
+            soundManager.playTollPenalty();
+            setIsRolling(false);
+            setIsTurnBusy(false);
+            const remTurns = Math.max(0, (activeP?.islandTurnsLeft || 1) - 1);
+            if (activeP) {
+              addLog(activeP.id, `❌ [무인도 탈출] ${activeP.name} 주사위 [${dice[0]}, ${dice[1]}] 더블 실패! (남은 격리: ${remTurns}턴)`, 'event');
+              triggerBroadcast({
+                category: 'island',
+                playerId: activeP.id,
+                playerName: activeP.name,
+                playerColor: activeP.color,
+                isAI: activeP.isAI,
+                title: `❌ [무인도 탈출] 더블 [${dice[0]}, ${dice[1]}] 실패`,
+                detail: `${activeP.name}님이 탈출에 실패했습니다. (남은 격리: ${remTurns}턴)`,
+                badge: '탈출 실패',
+                badgeColor: 'rose',
+              });
+              setPlayers(prev => prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: remTurns } : p));
+              playersRef.current = playersRef.current.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: remTurns } : p);
+            }
+          }
+          return;
+        }
 
         if (activeP) {
           addLog(activeP.id, `🎲 ${activeP.name} 주사위 [${dice[0]} + ${dice[1]} = ${total}] 굴림${isDoubleVal ? ' (더블!)' : ''}`, 'roll');
@@ -1052,7 +1129,7 @@ export default function App() {
   ) => {
     let currentStep = 0;
     let currentPosition = player.pos;
-    const startPos = player.pos;
+    const boardLength = BOARD_SPACES.length;
 
     const stepInterval = registerInterval(() => {
       if (currentTurnSeq !== turnSeqRef.current) {
@@ -1061,10 +1138,10 @@ export default function App() {
       }
 
       currentStep++;
-      const nextPos = (currentPosition + 1) % 32;
+      const nextPos = (currentPosition + 1) % boardLength;
 
-      // Salary pass check
-      if (currentPosition === 31 && nextPos === 0) {
+      // Salary pass check (39 -> 0)
+      if (currentPosition === boardLength - 1 && nextPos === 0) {
         soundManager.playCashGain();
         addLog(player.id, `🚩 출발점 통과! 월급 +${SALARY_AMOUNT}만 원 지급`, 'event');
         showFloatingEffect(player.id, SALARY_AMOUNT, true);
@@ -1090,7 +1167,7 @@ export default function App() {
       soundManager.playTilePass();
 
       setPlayers(prev => {
-        const next = prev.map(p => p.id === player.id ? { ...p, pos: currentPosition, prevPos: (currentPosition - 1 + 32) % 32 } : p);
+        const next = prev.map(p => p.id === player.id ? { ...p, pos: currentPosition, prevPos: (currentPosition - 1 + boardLength) % boardLength } : p);
         playersRef.current = next;
         return next;
       });
@@ -1105,7 +1182,8 @@ export default function App() {
         // If local active player, process tile action and trigger modals
         if (!isRemote) {
           registerTimer(() => {
-            handleSpaceAction(player, finalSpace, currentTurnSeq, rolledDoubleVal);
+            const latestPlayer = playersRef.current.find(p => p.id === player.id) || player;
+            handleSpaceAction(latestPlayer, finalSpace, currentTurnSeq, rolledDoubleVal);
           }, speedConfig.arrivalPauseMs, currentTurnSeq);
         } else {
           setIsTurnBusy(false);
@@ -1786,10 +1864,10 @@ export default function App() {
       warpToDestination(0);
     } else if (card.type === 'move_island') {
       decisionNotice = `🏝️ [${player.name}] 님이 황금열쇠 카드로 무인도로 강제 이동되었습니다!`;
-      warpToDestination(8);
+      warpToDestination(card.targetPos ?? 10);
     } else if (card.type === 'move_space') {
       decisionNotice = `🛸 [${player.name}] 님이 황금열쇠 카드로 우주정거장으로 이동합니다!`;
-      warpToDestination(24);
+      warpToDestination(card.targetPos ?? 20);
     } else {
       registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
     }
@@ -1804,6 +1882,8 @@ export default function App() {
     const activeP = playersRef.current[activePlayerIndexRef.current];
     if (!activeP) return;
 
+    setActiveModal(null);
+    setIsTurnBusy(true);
     soundManager.playDiceLand();
     addLog(activeP.id, `🚀 ${activeP.name}가 [${BOARD_SPACES[destPos].name}]으로 공간이동했습니다!`, 'event');
     triggerBroadcast({
@@ -1824,8 +1904,11 @@ export default function App() {
       return next;
     });
 
+    broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '' });
+
     registerTimer(() => {
-      handleSpaceAction(activeP, BOARD_SPACES[destPos], currentSeq, false);
+      const latestPlayer = playersRef.current.find(p => p.id === activeP.id) || { ...activeP, pos: destPos, spaceTravelQueued: false };
+      handleSpaceAction(latestPlayer, BOARD_SPACES[destPos], currentSeq, false);
     }, speedConfig.modalActionDelayMs, currentSeq);
   };
 
@@ -1842,10 +1925,9 @@ export default function App() {
 
   // Island Escape Actions
   const handleUseIslandEscapeCard = (player: Player) => {
-    const currentSeq = turnSeqRef.current;
     soundManager.playGoldenKey();
-    const decisionNotice = `🚢 [${player.name}] 님이 무인도 탈출 카드를 사용하여 즉시 탈출했습니다!`;
-    addLog(player.id, `🚢 ${player.name}가 무인도 탈출 카드를 사용하여 즉시 탈출했습니다!`, 'event');
+    const decisionNotice = `🚢 [${player.name}] 님이 무인도 탈출 카드를 사용하여 즉시 탈출했습니다! 주사위를 굴려 전진하세요.`;
+    addLog(player.id, `🚢 ${player.name}가 무인도 탈출 카드를 사용하여 즉시 탈출했습니다! (주사위 굴려 이동)`, 'event');
     triggerBroadcast({
       category: 'island',
       playerId: player.id,
@@ -1853,7 +1935,7 @@ export default function App() {
       playerColor: player.color,
       isAI: player.isAI,
       title: `🚢 [무인도 탈출] 탈출권 사용!`,
-      detail: `${player.name}님이 탈출선 티켓으로 즉시 무인도를 빠져나왔습니다.`,
+      detail: `${player.name}님이 탈출선 티켓으로 즉시 무인도를 빠져나왔습니다. 주사위를 굴려 전진하세요!`,
       badge: '무인도 탈출',
       badgeColor: 'sky',
     });
@@ -1867,13 +1949,20 @@ export default function App() {
       return next;
     });
     setActiveModal(null);
+    setActiveObserverModal(null);
+    setIsTurnBusy(false);
+    setIsRolling(false);
+    setIsTumbling(false);
     setDecisionNotice(decisionNotice);
-    broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
-    registerTimer(() => endTurn(false, currentSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentSeq);
+    broadcastSyncState({
+      activeModal: null,
+      activeObserverModal: null,
+      activeObserverDetail: '',
+      lastDecisionNotice: decisionNotice,
+    });
   };
 
   const handlePayIslandBail = (player: Player) => {
-    const currentSeq = turnSeqRef.current;
     const fee = 20;
     if (player.money < fee) {
       alert('보석금 20만 원이 부족합니다.');
@@ -1891,8 +1980,8 @@ export default function App() {
       playersRef.current = next;
       return updateTotalAssets(next, cellsRef.current);
     });
-    const decisionNotice = `🚤 [${player.name}] 님이 보석금 ${fee}만 원을 납부하고 무인도를 탈출했습니다.`;
-    addLog(player.id, `🚤 ${player.name}가 보석금 ${fee}만 원을 납부하고 무인도를 탈출했습니다.`, 'event');
+    const decisionNotice = `🚤 [${player.name}] 님이 보석금 ${fee}만 원을 납부하고 무인도를 탈출했습니다. 주사위를 굴려 전진하세요!`;
+    addLog(player.id, `🚤 ${player.name}가 보석금 ${fee}만 원을 납부하고 무인도를 탈출했습니다. (주사위 굴려 이동)`, 'event');
     triggerBroadcast({
       category: 'island',
       playerId: player.id,
@@ -1900,14 +1989,22 @@ export default function App() {
       playerColor: player.color,
       isAI: player.isAI,
       title: `🚤 [무인도 탈출] 보석금 납부 (-${fee}만 원)`,
-      detail: `${player.name}님이 보석금을 납부하고 무인도를 즉시 탈출했습니다.`,
+      detail: `${player.name}님이 보석금을 납부하고 무인도를 즉시 탈출했습니다. 주사위를 굴려 전진하세요!`,
       badge: '보석금 탈출',
       badgeColor: 'sky',
     });
     setActiveModal(null);
+    setActiveObserverModal(null);
+    setIsTurnBusy(false);
+    setIsRolling(false);
+    setIsTumbling(false);
     setDecisionNotice(decisionNotice);
-    broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
-    registerTimer(() => endTurn(false, currentSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentSeq);
+    broadcastSyncState({
+      activeModal: null,
+      activeObserverModal: null,
+      activeObserverDetail: '',
+      lastDecisionNotice: decisionNotice,
+    });
   };
 
   const handleTryIslandDouble = () => {
@@ -1915,62 +2012,143 @@ export default function App() {
     if (!activeP) return;
 
     setActiveModal(null);
+    setActiveObserverModal(null);
+
+    setIsTurnBusy(true);
+    setIsRolling(true);
+    setIsTumbling(true);
+
+    const currentTurnSeq = turnSeqRef.current;
     const d1 = Math.floor(Math.random() * 6) + 1;
     const d2 = Math.floor(Math.random() * 6) + 1;
-    const currentSeq = turnSeqRef.current;
+    const rolledDoubleVal = (d1 === d2);
+    const total = d1 + d2;
 
-    soundManager.playDiceLand();
-    setCurrentDice([d1, d2]);
-    setLastDice([d1, d2]);
+    const totalTicks = speedConfig.diceRollTicks;
+    const tickInterval = speedConfig.diceRollIntervalMs;
 
-    if (d1 === d2) {
-      soundManager.playDoubleBonus();
-      const decisionNotice = `🎯 [${activeP.name}] 님이 [${d1}, ${d2}] 더블로 무인도를 극적 탈출했습니다!`;
-      addLog(activeP.id, `🎯 무인도 주사위 [${d1}, ${d2}] 더블 성공! 즉시 탈출합니다!`, 'event');
-      triggerBroadcast({
-        category: 'island',
-        playerId: activeP.id,
-        playerName: activeP.name,
-        playerColor: activeP.color,
-        isAI: activeP.isAI,
-        title: `🎯 [무인도 탈출] 더블 [${d1}, ${d2}] 성공!`,
-        detail: `${activeP.name}님이 주사위 더블로 극적으로 탈출했습니다!`,
-        badge: '더블 탈출',
-        badgeColor: 'amber',
+    soundManager.playDiceRoll(totalTicks * tickInterval);
+
+    // Broadcast dice roll to multiplayer room
+    if (isMultiplayer && currentRoom) {
+      const socket = getSocket();
+      socket.emit('dice_rolled', {
+        roomId: currentRoom.id,
+        dice: [d1, d2],
+        isDouble: rolledDoubleVal,
+        doubleCount: 0,
+        playerIndex: activePlayerIndexRef.current,
+        isIslandEscape: true,
       });
-      setDecisionNotice(decisionNotice);
-      setPlayers(prev => {
-        const next = prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: 0 } : p);
-        playersRef.current = next;
-        return next;
-      });
-      broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
-      registerTimer(() => endTurn(true, currentSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentSeq);
-    } else {
-      soundManager.playTollPenalty();
-      const remainingTurns = Math.max(0, activeP.islandTurnsLeft - 1);
-      const decisionNotice = `❌ [${activeP.name}] 님이 무인도 탈출 주사위 [${d1}, ${d2}] 실패! (남은 격리: ${remainingTurns}턴)`;
-      addLog(activeP.id, `❌ 무인도 탈출 주사위 [${d1}, ${d2}] 실패! (남은 격리: ${remainingTurns}턴)`, 'event');
-      triggerBroadcast({
-        category: 'island',
-        playerId: activeP.id,
-        playerName: activeP.name,
-        playerColor: activeP.color,
-        isAI: activeP.isAI,
-        title: `❌ [무인도 탈출] 더블 [${d1}, ${d2}] 실패`,
-        detail: `${activeP.name}님이 탈출에 실패했습니다. (남은 격리: ${remainingTurns}턴)`,
-        badge: '탈출 실패',
-        badgeColor: 'rose',
-      });
-      setDecisionNotice(decisionNotice);
-      setPlayers(prev => {
-        const next = prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: remainingTurns } : p);
-        playersRef.current = next;
-        return next;
-      });
-      broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
-      registerTimer(() => endTurn(false, currentSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentSeq);
     }
+
+    let count = 0;
+    const interval = registerInterval(() => {
+      if (currentTurnSeq !== turnSeqRef.current) {
+        window.clearInterval(interval);
+        return;
+      }
+
+      setCurrentDice([
+        Math.floor(Math.random() * 6) + 1,
+        Math.floor(Math.random() * 6) + 1,
+      ]);
+      count++;
+
+      if (count >= totalTicks) {
+        window.clearInterval(interval);
+        setCurrentDice([d1, d2]);
+        setLastDice([d1, d2]);
+        setIsTumbling(false);
+        soundManager.playDiceLand();
+
+        if (rolledDoubleVal) {
+          // Double escape success!
+          soundManager.playDoubleBonus();
+          setIsDouble(false);
+          setDoubleCount(0);
+          doubleCountRef.current = 0;
+          rolledDoubleRef.current = false;
+
+          const decisionNotice = `🎯 [${activeP.name}] 님이 [${d1}, ${d2}] 더블로 무인도를 극적 탈출! (${total}칸 전진)`;
+          addLog(activeP.id, `🎯 [무인도 탈출] ${activeP.name} 주사위 [${d1}, ${d2}] 더블 성공! 즉시 무인도를 탈출하여 ${total}칸 전진합니다!`, 'event');
+          triggerBroadcast({
+            category: 'island',
+            playerId: activeP.id,
+            playerName: activeP.name,
+            playerColor: activeP.color,
+            isAI: activeP.isAI,
+            title: `🎯 [무인도 탈출] 더블 [${d1}, ${d2}] 성공!`,
+            detail: `${activeP.name}님이 주사위 더블로 극적으로 탈출하여 ${total}칸 전진합니다!`,
+            badge: `더블 탈출 (${total}칸)`,
+            badgeColor: 'amber',
+          });
+          setDecisionNotice(decisionNotice);
+
+          setPlayers(prev => {
+            const next = prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: 0 } : p);
+            playersRef.current = next;
+            return next;
+          });
+
+          broadcastSyncState({
+            activeModal: null,
+            activeObserverModal: null,
+            activeObserverDetail: '',
+            lastDecisionNotice: decisionNotice,
+          });
+
+          // Move player step by step from Island (pos 8)
+          // rolledDoubleVal is false so that arrival tile doesn't grant extra double turn
+          movePlayerStepByStep(activeP, total, currentTurnSeq, false, false);
+        } else {
+          // Double escape failed!
+          soundManager.playTollPenalty();
+          setIsRolling(false);
+          setIsDouble(false);
+          setDoubleCount(0);
+          doubleCountRef.current = 0;
+          rolledDoubleRef.current = false;
+
+          const remainingTurns = Math.max(0, activeP.islandTurnsLeft - 1);
+          const decisionNotice = remainingTurns > 0
+            ? `❌ [${activeP.name}] 님이 무인도 탈출 실패! [${d1}, ${d2}] (남은 격리: ${remainingTurns}턴)`
+            : `❌ [${activeP.name}] 님이 무인도 탈출 실패! [${d1}, ${d2}] (3턴 격리 종료, 다음 턴부터 정상 이동)`;
+
+          addLog(activeP.id, `❌ 무인도 탈출 주사위 [${d1}, ${d2}] 실패! (남은 격리: ${remainingTurns}턴)`, 'event');
+          triggerBroadcast({
+            category: 'island',
+            playerId: activeP.id,
+            playerName: activeP.name,
+            playerColor: activeP.color,
+            isAI: activeP.isAI,
+            title: `❌ [무인도 탈출] 더블 [${d1}, ${d2}] 실패`,
+            detail: `${activeP.name}님이 탈출에 실패했습니다. (남은 격리: ${remainingTurns}턴)`,
+            badge: '탈출 실패',
+            badgeColor: 'rose',
+          });
+          setDecisionNotice(decisionNotice);
+
+          setPlayers(prev => {
+            const next = prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: remainingTurns } : p);
+            playersRef.current = next;
+            return next;
+          });
+
+          broadcastSyncState({
+            activeModal: null,
+            activeObserverModal: null,
+            activeObserverDetail: '',
+            lastDecisionNotice: decisionNotice,
+          });
+
+          registerTimer(() => {
+            setIsTurnBusy(false);
+            endTurn(false, currentTurnSeq);
+          }, Math.max(2200, speedConfig.modalActionDelayMs), currentTurnSeq);
+        }
+      }
+    }, tickInterval);
   };
 
   // Debt & Loan confirmation
