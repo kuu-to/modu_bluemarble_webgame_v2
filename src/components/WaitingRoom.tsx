@@ -153,7 +153,7 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
     setTimeout(() => setNameSavedFlash(false), 1500);
   };
 
-  const canStart = isHost && room.players.length === 2 && (opponent?.isReady || true);
+  const canStart = Boolean(isHost && room.players.length === 2 && opponent?.isReady && opponent?.connected);
 
   return (
     <div className="min-h-screen w-full bg-[#08120a] text-slate-100 flex flex-col items-center justify-center p-3 sm:p-6 relative select-none">

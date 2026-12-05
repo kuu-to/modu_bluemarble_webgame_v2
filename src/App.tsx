@@ -196,6 +196,11 @@ export default function App() {
   const handledInviteRoomRef = useRef<string | null>(null);
   const socialFundRef = useRef<number>(socialFund);
   const goldenKeyRolledDoubleRef = useRef<boolean>(false);
+  const turnBannerTimeoutRef = useRef<number | null>(null);
+  const turnBannerNonceRef = useRef<number>(0);
+  const lastHandledTurnBannerNonceRef = useRef<number>(0);
+  const turnCountRef = useRef<number>(turnCount);
+  const bannerDurationRef = useRef<number>(speedConfig.bannerDurationMs);
 
   useEffect(() => { playersRef.current = players; }, [players]);
   useEffect(() => { cellsRef.current = cells; }, [cells]);
@@ -206,6 +211,21 @@ export default function App() {
   useEffect(() => { isMultiplayerRef.current = isMultiplayer; }, [isMultiplayer]);
   useEffect(() => { myPlayerIndexRef.current = myPlayerIndex; }, [myPlayerIndex]);
   useEffect(() => { socialFundRef.current = socialFund; }, [socialFund]);
+  useEffect(() => { turnCountRef.current = turnCount; }, [turnCount]);
+  useEffect(() => { bannerDurationRef.current = speedConfig.bannerDurationMs; }, [speedConfig.bannerDurationMs]);
+
+  const triggerTurnBanner = useCallback((durationMs?: number) => {
+    if (turnBannerTimeoutRef.current) {
+      window.clearTimeout(turnBannerTimeoutRef.current);
+      turnBannerTimeoutRef.current = null;
+    }
+    soundManager.playTurnSwitch();
+    setTurnBannerVisible(true);
+    turnBannerTimeoutRef.current = window.setTimeout(() => {
+      setTurnBannerVisible(false);
+      turnBannerTimeoutRef.current = null;
+    }, durationMs ?? bannerDurationRef.current);
+  }, []);
 
   // Decision Notice Helper (Visible in multiplayer top HUD and synchronized)
   const setDecisionNotice = useCallback((notice: string | null) => {
@@ -225,6 +245,8 @@ export default function App() {
   // Restore game state from remote sync or reconnect snapshot
   const restoreGameState = useCallback((incomingState: any) => {
     if (!incomingState) return;
+
+    const prevActiveIdx = activePlayerIndexRef.current;
 
     if (incomingState.cells) {
       setCells(incomingState.cells);
@@ -259,7 +281,17 @@ export default function App() {
       }
     }
     if (incomingState.turnCount !== undefined) {
+      turnCountRef.current = incomingState.turnCount;
       setTurnCount(incomingState.turnCount);
+    }
+    if (incomingState.turnBannerNonce !== undefined) {
+      turnBannerNonceRef.current = Math.max(turnBannerNonceRef.current, incomingState.turnBannerNonce);
+      if (incomingState.turnBannerNonce > lastHandledTurnBannerNonceRef.current) {
+        lastHandledTurnBannerNonceRef.current = incomingState.turnBannerNonce;
+        triggerTurnBanner();
+      }
+    } else if (incomingState.activePlayerIndex !== undefined && incomingState.activePlayerIndex !== prevActiveIdx) {
+      triggerTurnBanner();
     }
     if (incomingState.socialFund !== undefined) {
       socialFundRef.current = incomingState.socialFund;
@@ -307,7 +339,7 @@ export default function App() {
       setBoardBroadcast(incomingState.boardBroadcast);
       boardBroadcastRef.current = incomingState.boardBroadcast;
     }
-  }, [setDecisionNotice]);
+  }, [setDecisionNotice, triggerTurnBanner]);
 
   // Timers
   const registerTimer = useCallback((fn: () => void, delayMs: number, expectedTurnSeq?: number) => {
@@ -339,6 +371,10 @@ export default function App() {
     if (lastDecisionNoticeTimeoutRef.current) {
       window.clearTimeout(lastDecisionNoticeTimeoutRef.current);
       lastDecisionNoticeTimeoutRef.current = null;
+    }
+    if (turnBannerTimeoutRef.current) {
+      window.clearTimeout(turnBannerTimeoutRef.current);
+      turnBannerTimeoutRef.current = null;
     }
     soundManager.stopAll();
   }, []);
@@ -383,11 +419,19 @@ export default function App() {
     soundManager.enabled = soundEnabled;
   }, [soundEnabled]);
 
-  // Floating cash animation
-  const showFloatingEffect = (playerId: number, amount: number, isPositive: boolean) => {
+  // Floating cash animation (synced to both players in multiplayer)
+  const showFloatingEffect = useCallback((
+    playerId: number,
+    amount: number,
+    isPositive: boolean,
+    emitSync: boolean = true,
+    playerNameOverride?: string
+  ) => {
+    const resolvedPlayerName = playerNameOverride || playersRef.current.find(p => p.id === playerId)?.name;
     const newFx: FloatingEffect = {
-      id: Math.random().toString(),
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       playerId,
+      playerName: resolvedPlayerName,
       amount,
       isPositive,
       text: `${isPositive ? '+' : '-'}${amount}만 원`,
@@ -395,10 +439,23 @@ export default function App() {
       y: 50,
     };
     setFloatingEffects(prev => [...prev, newFx]);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setFloatingEffects(prev => prev.filter(f => f.id !== newFx.id));
     }, 1800);
-  };
+
+    if (emitSync && isMultiplayerRef.current && currentRoomRef.current) {
+      const socket = getSocket();
+      socket.emit('floating_effect', {
+        roomId: currentRoomRef.current.id,
+        effect: {
+          playerId,
+          playerName: resolvedPlayerName,
+          amount,
+          isPositive,
+        },
+      });
+    }
+  }, []);
 
   // Log
   const addLog = (playerId: number, text: string, type: GameLogEntry['type'], emitSync: boolean = true) => {
@@ -489,7 +546,8 @@ export default function App() {
       players: playersRef.current,
       cells: cellsRef.current,
       activePlayerIndex: activePlayerIndexRef.current,
-      turnCount,
+      turnCount: turnCountRef.current,
+      turnBannerNonce: turnBannerNonceRef.current,
       socialFund: socialFundRef.current,
       currentDice,
       lastDice,
@@ -716,6 +774,9 @@ export default function App() {
       cellsRef.current = initCells;
       setActivePlayerIndex(0);
       activePlayerIndexRef.current = 0;
+      turnCountRef.current = 1;
+      turnBannerNonceRef.current = 0;
+      lastHandledTurnBannerNonceRef.current = 0;
       setTurnCount(1);
       socialFundRef.current = 50;
       setSocialFund(50);
@@ -752,8 +813,7 @@ export default function App() {
         badge: '1라운드 시작',
         badgeColor: 'emerald',
       });
-      setTurnBannerVisible(true);
-      registerTimer(() => setTurnBannerVisible(false), SPEED_CONFIGS[data.room.config.speed].bannerDurationMs);
+      triggerTurnBanner(SPEED_CONFIGS[data.room.config.speed].bannerDurationMs);
     }
 
     function onRemoteDiceRolled(payload: {
@@ -809,6 +869,18 @@ export default function App() {
       }
     }
 
+    function onFloatingEffect(payload: { effect: { playerId: number; playerName?: string; amount: number; isPositive: boolean } }) {
+      if (payload?.effect) {
+        showFloatingEffect(
+          payload.effect.playerId,
+          payload.effect.amount,
+          payload.effect.isPositive,
+          false,
+          payload.effect.playerName
+        );
+      }
+    }
+
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
@@ -824,6 +896,7 @@ export default function App() {
     socket.on('board_broadcast', onBoardBroadcast);
     socket.on('board_broadcast_clear', onBoardBroadcastClear);
     socket.on('add_game_log', onAddGameLog);
+    socket.on('floating_effect', onFloatingEffect);
 
     if (socket.connected) {
       onConnect();
@@ -845,8 +918,9 @@ export default function App() {
       socket.off('board_broadcast', onBoardBroadcast);
       socket.off('board_broadcast_clear', onBoardBroadcastClear);
       socket.off('add_game_log', onAddGameLog);
+      socket.off('floating_effect', onFloatingEffect);
     };
-  }, [isGatePassed, registerTimer, restoreGameState]);
+  }, [isGatePassed, registerTimer, restoreGameState, showFloatingEffect, triggerTurnBanner]);
 
   // Check URL query param for room code on mount or auto-reconnect recent in-game session
   useEffect(() => {
@@ -884,9 +958,9 @@ export default function App() {
     if (canContinueDouble) {
       rolledDoubleRef.current = true;
       const currentSeq = ++turnSeqRef.current;
-      soundManager.playTurnSwitch();
-      setTurnBannerVisible(true);
-      registerTimer(() => setTurnBannerVisible(false), speedConfig.bannerDurationMs, currentSeq);
+      const nextBannerNonce = ++turnBannerNonceRef.current;
+      lastHandledTurnBannerNonceRef.current = nextBannerNonce;
+      triggerTurnBanner(speedConfig.bannerDurationMs);
 
       setIsTurnBusy(false);
       setIsRolling(false);
@@ -906,7 +980,7 @@ export default function App() {
           badgeColor: 'amber',
         });
       }
-      broadcastSyncState({ activeModal: null });
+      broadcastSyncState({ activeModal: null, turnBannerNonce: nextBannerNonce });
       return;
     }
 
@@ -931,7 +1005,9 @@ export default function App() {
 
     activePlayerIndexRef.current = nextIdx;
     setActivePlayerIndex(nextIdx);
-    setTurnCount(prev => prev + 1);
+    const nextTurnCount = turnCountRef.current + 1;
+    turnCountRef.current = nextTurnCount;
+    setTurnCount(nextTurnCount);
 
     const nextPlayer = playersRef.current[nextIdx];
     if (nextPlayer) {
@@ -997,9 +1073,9 @@ export default function App() {
       }
     }
 
-    soundManager.playTurnSwitch();
-    setTurnBannerVisible(true);
-    registerTimer(() => setTurnBannerVisible(false), speedConfig.bannerDurationMs, currentSeq);
+    const nextBannerNonce = ++turnBannerNonceRef.current;
+    lastHandledTurnBannerNonceRef.current = nextBannerNonce;
+    triggerTurnBanner(speedConfig.bannerDurationMs);
 
     // CRITICAL: Always reset busy & rolling states for the player finishing their turn
     setIsTurnBusy(false);
@@ -1008,6 +1084,8 @@ export default function App() {
 
     broadcastSyncState({
       activePlayerIndex: nextIdx,
+      turnCount: turnCountRef.current,
+      turnBannerNonce: nextBannerNonce,
       activeModal: (nextPlayer && nextPlayer.islandTurnsLeft > 0) ? 'island' : null,
       activeObserverModal: (nextPlayer && nextPlayer.islandTurnsLeft > 0) ? 'island' : null,
       activeObserverDetail: (nextPlayer && nextPlayer.islandTurnsLeft > 0) ? `${nextPlayer.name}님이 무인도 탈출 작전을 선택하고 있습니다.` : '',
@@ -1206,7 +1284,7 @@ export default function App() {
       if (currentPosition === boardLength - 1 && nextPos === 0) {
         soundManager.playCashGain();
         addLog(player.id, `🚩 출발점 통과! 월급 +${SALARY_AMOUNT}만 원 지급`, 'event');
-        showFloatingEffect(player.id, SALARY_AMOUNT, true);
+        showFloatingEffect(player.id, SALARY_AMOUNT, true, !isRemote);
         triggerBroadcast({
           category: 'salary',
           playerId: player.id,
@@ -2943,6 +3021,9 @@ export default function App() {
     cellsRef.current = initCells;
     setActivePlayerIndex(0);
     activePlayerIndexRef.current = 0;
+    turnCountRef.current = 1;
+    turnBannerNonceRef.current = 0;
+    lastHandledTurnBannerNonceRef.current = 0;
     setTurnCount(1);
     socialFundRef.current = 50;
     setSocialFund(50);
@@ -2960,8 +3041,7 @@ export default function App() {
     setGameLogs([]);
 
     addLog(0, "✨ 새 로컬 게임이 시작되었습니다!", "event");
-    setTurnBannerVisible(true);
-    registerTimer(() => setTurnBannerVisible(false), SPEED_CONFIGS[config.speed || 'normal'].bannerDurationMs);
+    triggerTurnBanner(SPEED_CONFIGS[config.speed || 'normal'].bannerDurationMs);
     setAppScreen('playing');
   };
 

@@ -330,6 +330,7 @@ async function startServer() {
           clearWaitingCleanupTimer(targetRoomId, targetPlayer.token);
           targetPlayer.socketId = socket.id;
           targetPlayer.connected = true;
+          targetPlayer.isReady = false;
           targetPlayer.name = payload.playerName?.trim() || targetPlayer.name;
           if (payload.playerToken) {
             targetPlayer.token = payload.playerToken;
@@ -546,6 +547,15 @@ async function startServer() {
         if (typeof callback === 'function') callback({ success: false, error: '친구가 입장한 후 시작할 수 있습니다.' });
         return;
       }
+      const guest = room.players.find(p => !p.isHost);
+      if (!guest || !guest.isReady) {
+        if (typeof callback === 'function') callback({ success: false, error: '상대방이 아직 준비를 완료하지 않았습니다.' });
+        return;
+      }
+      if (!guest.connected) {
+        if (typeof callback === 'function') callback({ success: false, error: '상대방의 연결이 불안정합니다. 상대가 연결된 후 다시 시도해주세요.' });
+        return;
+      }
 
       room.status = 'in_game';
       room.gameState = payload.initialGameState;
@@ -636,6 +646,12 @@ async function startServer() {
         if (room.gameState.gameLogs.length > 100) room.gameState.gameLogs.shift();
       }
       socket.to(roomId).emit('add_game_log', payload);
+    });
+
+    socket.on('floating_effect', (payload: { roomId: string; effect: any }) => {
+      if (!payload?.roomId || !payload?.effect) return;
+      const roomId = payload.roomId.toUpperCase();
+      socket.to(roomId).emit('floating_effect', payload);
     });
 
     // In-room Chat Message

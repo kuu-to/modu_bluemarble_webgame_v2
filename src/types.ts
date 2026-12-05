@@ -186,6 +186,7 @@ export interface GameOverResult {
 export interface FloatingEffect {
   id: string;
   playerId: number;
+  playerName?: string;
   amount: number;
   isPositive: boolean;
   text: string;
