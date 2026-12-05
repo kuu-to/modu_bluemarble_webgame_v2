@@ -220,14 +220,16 @@ async function startServer() {
 
       if (room.status === 'in_game') {
         // Reconnection match logic:
-        // 1. By playerToken
+        // 1. By exact playerToken
         let existingIdx = -1;
         if (payload.playerToken) {
           existingIdx = room.players.findIndex(p => p.token === payload.playerToken);
         }
-        // 2. By playerName match
+        // 2. By disconnected playerName match
         if (existingIdx === -1 && payload.playerName?.trim()) {
-          existingIdx = room.players.findIndex(p => p.name.trim().toLowerCase() === payload.playerName.trim().toLowerCase());
+          existingIdx = room.players.findIndex(
+            p => !p.connected && p.name.trim().toLowerCase() === payload.playerName.trim().toLowerCase()
+          );
         }
         // 3. Fallback: If any player is currently disconnected, allow claiming their slot
         if (existingIdx === -1) {
@@ -277,13 +279,10 @@ async function startServer() {
         return;
       }
 
-      // If room is in waiting status: check if already in room
-      let existingWaitingIdx = -1;
-      if (payload.playerToken) {
+      // If room is in waiting status: only match same socket or exact token (never match another active player by name!)
+      let existingWaitingIdx = room.players.findIndex(p => p.socketId === socket.id);
+      if (existingWaitingIdx === -1 && payload.playerToken) {
         existingWaitingIdx = room.players.findIndex(p => p.token === payload.playerToken);
-      }
-      if (existingWaitingIdx === -1 && payload.playerName?.trim()) {
-        existingWaitingIdx = room.players.findIndex(p => p.name.trim().toLowerCase() === payload.playerName.trim().toLowerCase());
       }
 
       if (existingWaitingIdx !== -1) {
@@ -298,7 +297,7 @@ async function startServer() {
             success: true,
             roomId: targetRoomId,
             room,
-            myPlayerIndex: existingWaitingIdx,
+            myPlayerIndex: targetPlayer.playerIndex,
             playerToken: targetPlayer.token,
           });
         }
@@ -314,6 +313,9 @@ async function startServer() {
           targetPlayer.socketId = socket.id;
           targetPlayer.connected = true;
           targetPlayer.name = payload.playerName?.trim() || targetPlayer.name;
+          if (payload.playerToken) {
+            targetPlayer.token = payload.playerToken;
+          }
           currentRoomId = targetRoomId;
           socket.join(targetRoomId);
 
@@ -322,7 +324,7 @@ async function startServer() {
               success: true,
               roomId: targetRoomId,
               room,
-              myPlayerIndex: disconnectedIdx,
+              myPlayerIndex: targetPlayer.playerIndex,
               playerToken: targetPlayer.token,
             });
           }
@@ -339,7 +341,14 @@ async function startServer() {
       // If color already taken, select different default
       let chosenColor = payload.playerColor || 'blue';
       if (room.players.some(p => p.color === chosenColor)) {
-        chosenColor = chosenColor === 'red' ? 'blue' : 'emerald';
+        const availableColors = ['blue', 'red', 'yellow', 'white'];
+        chosenColor = availableColors.find(c => !room.players.some(p => p.color === c)) || 'blue';
+      }
+
+      // Disambiguate guest name if it collides with host name (e.g. both default to '플레이어 1')
+      let guestName = payload.playerName?.trim() || '플레이어 2';
+      if (room.players.some(p => p.name.trim().toLowerCase() === guestName.toLowerCase())) {
+        guestName = guestName === '플레이어 1' ? '플레이어 2' : `${guestName} (2)`;
       }
 
       const guestToken = payload.playerToken || generatePlayerToken();
@@ -347,7 +356,7 @@ async function startServer() {
       const guestPlayer: RoomPlayer = {
         token: guestToken,
         socketId: socket.id,
-        name: payload.playerName?.trim() || '친구 플레이어',
+        name: guestName,
         color: chosenColor,
         isHost: false,
         isReady: false,
@@ -393,16 +402,23 @@ async function startServer() {
 
       room.lastActivity = Date.now();
 
-      // Find player by token, index, or name
+      // Find player by exact token first; fallback by index/name ONLY for disconnected slots
       let matchedIdx = -1;
       if (payload.playerToken) {
         matchedIdx = room.players.findIndex(p => p.token === payload.playerToken);
       }
-      if (matchedIdx === -1 && typeof payload.playerIndex === 'number' && room.players[payload.playerIndex]) {
+      if (
+        matchedIdx === -1 &&
+        typeof payload.playerIndex === 'number' &&
+        room.players[payload.playerIndex] &&
+        !room.players[payload.playerIndex].connected
+      ) {
         matchedIdx = payload.playerIndex;
       }
       if (matchedIdx === -1 && payload.playerName?.trim()) {
-        matchedIdx = room.players.findIndex(p => p.name.trim().toLowerCase() === payload.playerName?.trim().toLowerCase());
+        matchedIdx = room.players.findIndex(
+          p => !p.connected && p.name.trim().toLowerCase() === payload.playerName?.trim().toLowerCase()
+        );
       }
       if (matchedIdx === -1) {
         // Fallback: any disconnected player

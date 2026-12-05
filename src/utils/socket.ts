@@ -2,6 +2,8 @@ import { io, Socket } from 'socket.io-client';
 
 const ACCESS_CODE_KEY = 'modu_bluemarble_access_code';
 const GAME_SESSION_KEY = 'modu_bluemarble_game_session';
+const TAB_SESSION_KEY = 'modu_bluemarble_tab_session';
+const TAB_TOKEN_KEY = 'modu_bluemarble_tab_token';
 const USER_PROFILE_KEY = 'modu_bluemarble_user_profile';
 
 export interface SavedGameSession {
@@ -17,6 +19,29 @@ export interface SavedGameSession {
 export interface SavedUserProfile {
   name: string;
   color: string;
+}
+
+export function getOrCreateTabToken(): string {
+  try {
+    let token = sessionStorage.getItem(TAB_TOKEN_KEY);
+    if (!token) {
+      token = `ptok_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+      sessionStorage.setItem(TAB_TOKEN_KEY, token);
+    }
+    return token;
+  } catch {
+    return `ptok_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+  }
+}
+
+export function setTabToken(token: string): void {
+  try {
+    if (token) {
+      sessionStorage.setItem(TAB_TOKEN_KEY, token);
+    }
+  } catch {
+    // Ignore storage failure
+  }
 }
 
 export function getSavedAccessCode(): string | null {
@@ -61,13 +86,30 @@ export function getSavedGameSession(): SavedGameSession | null {
   }
 }
 
+export function getTabGameSession(): SavedGameSession | null {
+  try {
+    const raw = sessionStorage.getItem(TAB_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedGameSession;
+    if (Date.now() - (parsed.timestamp || 0) > 4 * 60 * 60 * 1000) {
+      sessionStorage.removeItem(TAB_SESSION_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function saveGameSession(session: Omit<SavedGameSession, 'timestamp'>): void {
   try {
     const fullSession: SavedGameSession = {
       ...session,
       timestamp: Date.now(),
     };
-    localStorage.setItem(GAME_SESSION_KEY, JSON.stringify(fullSession));
+    const serialized = JSON.stringify(fullSession);
+    sessionStorage.setItem(TAB_SESSION_KEY, serialized);
+    localStorage.setItem(GAME_SESSION_KEY, serialized);
   } catch {
     // Ignore storage failure
   }
@@ -75,6 +117,7 @@ export function saveGameSession(session: Omit<SavedGameSession, 'timestamp'>): v
 
 export function clearGameSession(): void {
   try {
+    sessionStorage.removeItem(TAB_SESSION_KEY);
     localStorage.removeItem(GAME_SESSION_KEY);
   } catch {
     // Ignore storage failure

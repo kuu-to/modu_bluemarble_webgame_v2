@@ -43,8 +43,11 @@ import {
   saveAccessCode, 
   clearAccessCode,
   getSavedGameSession,
+  getTabGameSession,
   saveGameSession,
   clearGameSession,
+  getOrCreateTabToken,
+  setTabToken,
   getSavedUserProfile,
   saveSavedUserProfile,
   SavedGameSession
@@ -88,7 +91,7 @@ export default function App() {
     };
   });
   const [savedSession, setSavedSession] = useState<SavedGameSession | null>(() => getSavedGameSession());
-  const playerTokenRef = useRef<string | null>(savedSession?.playerToken || null);
+  const playerTokenRef = useRef<string | null>(getOrCreateTabToken());
 
   // In-game multiplayer extras
   const [opponentConnected, setOpponentConnected] = useState<boolean>(true);
@@ -506,15 +509,15 @@ export default function App() {
       setSocketConnected(true);
       setLobbyError(null);
 
-      // Re-attach socket to active room if reconnecting or active game exists
-      const session = getSavedGameSession();
+      // Re-attach socket to active room ONLY if THIS tab has an active room or tab-scoped in-game session
+      const tabSession = getTabGameSession();
       const currentActiveRoom = currentRoomRef.current;
-      const rId = currentActiveRoom?.id || session?.roomId;
-      const tok = playerTokenRef.current || session?.playerToken;
-      const pIdx = myPlayerIndexRef.current ?? session?.playerIndex;
-      const pName = myProfile.name || session?.playerName;
+      const rId = currentActiveRoom?.id || tabSession?.roomId;
+      const tok = playerTokenRef.current || tabSession?.playerToken;
+      const pIdx = currentActiveRoom ? myPlayerIndexRef.current : tabSession?.playerIndex;
+      const pName = tabSession?.playerName || myProfile.name;
 
-      if (rId && (isMultiplayerRef.current || (session && session.status === 'in_game'))) {
+      if (rId && (isMultiplayerRef.current || (tabSession && tabSession.status === 'in_game'))) {
         socket.emit('reconnect_room', {
           roomId: rId,
           playerToken: tok,
@@ -524,8 +527,10 @@ export default function App() {
           if (res?.success) {
             setCurrentRoom(res.room);
             setMyPlayerIndex(res.myPlayerIndex);
+            myPlayerIndexRef.current = res.myPlayerIndex;
             if (res.playerToken) {
               playerTokenRef.current = res.playerToken;
+              setTabToken(res.playerToken);
             }
             setIsMultiplayer(true);
             setOpponentConnected(true);
@@ -535,12 +540,13 @@ export default function App() {
                 restoreGameState(res.gameState);
               }
               setAppScreen('playing');
+              const meInRoom = res.room?.players?.find((p: any) => p.playerIndex === res.myPlayerIndex);
               saveGameSession({
                 roomId: res.roomId,
                 playerToken: res.playerToken || tok || '',
                 playerIndex: res.myPlayerIndex,
-                playerName: pName,
-                playerColor: myProfile.color,
+                playerName: meInRoom?.name || pName,
+                playerColor: meInRoom?.color || myProfile.color,
                 status: 'in_game',
               });
               setSavedSession(getSavedGameSession());
@@ -556,6 +562,13 @@ export default function App() {
 
     function onRoomUpdated(updatedRoom: WaitingRoomData) {
       setCurrentRoom(updatedRoom);
+      const myInRoom = updatedRoom.players.find(
+        p => (playerTokenRef.current && p.token === playerTokenRef.current) || p.socketId === socket.id
+      );
+      if (myInRoom) {
+        setMyPlayerIndex(myInRoom.playerIndex);
+        myPlayerIndexRef.current = myInRoom.playerIndex;
+      }
       if (updatedRoom.players.length === 2 && isMultiplayerRef.current) {
         setOpponentConnected(true);
       }
@@ -588,12 +601,19 @@ export default function App() {
       setIsMultiplayer(true);
       setOpponentConnected(true);
 
+      const meInRoom = data.room.players.find(
+        p => (playerTokenRef.current && p.token === playerTokenRef.current) || p.socketId === socket.id
+      );
+      const resolvedMyIndex = meInRoom ? meInRoom.playerIndex : myPlayerIndexRef.current;
+      setMyPlayerIndex(resolvedMyIndex);
+      myPlayerIndexRef.current = resolvedMyIndex;
+
       saveGameSession({
         roomId: data.room.id,
         playerToken: playerTokenRef.current || '',
-        playerIndex: myPlayerIndexRef.current,
-        playerName: myProfile.name,
-        playerColor: myProfile.color,
+        playerIndex: resolvedMyIndex,
+        playerName: meInRoom?.name || myProfile.name,
+        playerColor: meInRoom?.color || myProfile.color,
         status: 'in_game',
       });
       setSavedSession(getSavedGameSession());
@@ -802,10 +822,11 @@ export default function App() {
       return;
     }
 
-    if (appScreen === 'lobby' && socketConnected && savedSession && savedSession.status === 'in_game') {
-      const elapsed = Date.now() - (savedSession.timestamp || 0);
+    const tabSession = getTabGameSession();
+    if (appScreen === 'lobby' && socketConnected && tabSession && tabSession.status === 'in_game') {
+      const elapsed = Date.now() - (tabSession.timestamp || 0);
       if (elapsed < 25 * 1000) {
-        handleReconnectSession(savedSession);
+        handleReconnectSession(tabSession);
       }
     }
   }, [appScreen, socketConnected]);
@@ -2388,27 +2409,31 @@ export default function App() {
     setIsLobbyLoading(true);
     setLobbyError(null);
     const socket = getSocket('964');
+    const tabToken = getOrCreateTabToken();
+    playerTokenRef.current = tabToken;
 
     socket.emit('create_room', {
       accessCode: '964',
       customRoomId: customCode,
       playerName: myProfile.name,
       playerColor: myProfile.color,
-      playerToken: playerTokenRef.current || undefined,
+      playerToken: tabToken,
       config,
     }, (res: any) => {
       setIsLobbyLoading(false);
       if (res?.success) {
         setCurrentRoom(res.room);
         setMyPlayerIndex(0);
+        myPlayerIndexRef.current = 0;
         if (res.playerToken) {
           playerTokenRef.current = res.playerToken;
+          setTabToken(res.playerToken);
         }
         setIsMultiplayer(true);
         setAppScreen('waiting');
         saveGameSession({
           roomId: res.roomId,
-          playerToken: res.playerToken || '',
+          playerToken: res.playerToken || tabToken,
           playerIndex: 0,
           playerName: myProfile.name,
           playerColor: myProfile.color,
@@ -2425,22 +2450,30 @@ export default function App() {
     setIsLobbyLoading(true);
     setLobbyError(null);
     const socket = getSocket('964');
+    const tabToken = getOrCreateTabToken();
+    playerTokenRef.current = tabToken;
 
     socket.emit('join_room', {
       accessCode: '964',
       roomId,
       playerName: myProfile.name,
       playerColor: myProfile.color,
-      playerToken: playerTokenRef.current || savedSession?.playerToken || undefined,
+      playerToken: tabToken,
     }, (res: any) => {
       setIsLobbyLoading(false);
       if (res?.success) {
         setCurrentRoom(res.room);
         setMyPlayerIndex(res.myPlayerIndex);
+        myPlayerIndexRef.current = res.myPlayerIndex;
         if (res.playerToken) {
           playerTokenRef.current = res.playerToken;
+          setTabToken(res.playerToken);
         }
         setIsMultiplayer(true);
+
+        const meInRoom = res.room?.players?.find((p: any) => p.playerIndex === res.myPlayerIndex);
+        const resolvedName = meInRoom?.name || myProfile.name;
+        const resolvedColor = (meInRoom?.color as AirplaneColorId) || myProfile.color;
 
         if (res.isReconnecting || res.room?.status === 'in_game') {
           if (res.gameState) {
@@ -2449,10 +2482,10 @@ export default function App() {
           setAppScreen('playing');
           saveGameSession({
             roomId: res.roomId,
-            playerToken: res.playerToken || playerTokenRef.current || '',
+            playerToken: res.playerToken || tabToken,
             playerIndex: res.myPlayerIndex,
-            playerName: myProfile.name,
-            playerColor: myProfile.color,
+            playerName: resolvedName,
+            playerColor: resolvedColor,
             status: 'in_game',
           });
           setSavedSession(getSavedGameSession());
@@ -2460,10 +2493,10 @@ export default function App() {
           triggerBroadcast({
             category: 'turn',
             playerId: res.myPlayerIndex,
-            playerName: myProfile.name,
-            playerColor: myProfile.color,
+            playerName: resolvedName,
+            playerColor: resolvedColor,
             isAI: false,
-            title: `🟢 [${myProfile.name}] 재접속 완료`,
+            title: `🟢 [${resolvedName}] 재접속 완료`,
             detail: '게임에 다시 연결되었습니다. 실시간 플레이를 이어갑니다.',
             badge: '재접속 완료',
             badgeColor: 'emerald',
@@ -2472,10 +2505,10 @@ export default function App() {
           setAppScreen('waiting');
           saveGameSession({
             roomId: res.roomId,
-            playerToken: res.playerToken || '',
+            playerToken: res.playerToken || tabToken,
             playerIndex: res.myPlayerIndex,
-            playerName: myProfile.name,
-            playerColor: myProfile.color,
+            playerName: resolvedName,
+            playerColor: resolvedColor,
             status: 'waiting',
           });
           setSavedSession(getSavedGameSession());
@@ -2501,11 +2534,18 @@ export default function App() {
       if (res?.success) {
         setCurrentRoom(res.room);
         setMyPlayerIndex(res.myPlayerIndex);
-        if (res.playerToken) {
-          playerTokenRef.current = res.playerToken;
+        myPlayerIndexRef.current = res.myPlayerIndex;
+        const resolvedToken = res.playerToken || sessionToReconnect.playerToken;
+        if (resolvedToken) {
+          playerTokenRef.current = resolvedToken;
+          setTabToken(resolvedToken);
         }
         setIsMultiplayer(true);
         setOpponentConnected(true);
+
+        const meInRoom = res.room?.players?.find((p: any) => p.playerIndex === res.myPlayerIndex);
+        const resolvedName = meInRoom?.name || sessionToReconnect.playerName || myProfile.name;
+        const resolvedColor = meInRoom?.color || sessionToReconnect.playerColor || myProfile.color;
 
         if (res.status === 'in_game' || res.room?.status === 'in_game') {
           if (res.gameState) {
@@ -2514,10 +2554,10 @@ export default function App() {
           setAppScreen('playing');
           saveGameSession({
             roomId: res.roomId,
-            playerToken: res.playerToken || sessionToReconnect.playerToken,
+            playerToken: resolvedToken,
             playerIndex: res.myPlayerIndex,
-            playerName: sessionToReconnect.playerName || myProfile.name,
-            playerColor: sessionToReconnect.playerColor || myProfile.color,
+            playerName: resolvedName,
+            playerColor: resolvedColor,
             status: 'in_game',
           });
           setSavedSession(getSavedGameSession());
@@ -2525,10 +2565,10 @@ export default function App() {
           triggerBroadcast({
             category: 'turn',
             playerId: res.myPlayerIndex,
-            playerName: myProfile.name,
-            playerColor: myProfile.color,
+            playerName: resolvedName,
+            playerColor: resolvedColor,
             isAI: false,
-            title: `🟢 [${myProfile.name}] 재접속 완료`,
+            title: `🟢 [${resolvedName}] 재접속 완료`,
             detail: '게임에 다시 연결되었습니다. 실시간 플레이를 이어갑니다.',
             badge: '재접속 완료',
             badgeColor: 'emerald',
@@ -2537,10 +2577,10 @@ export default function App() {
           setAppScreen('waiting');
           saveGameSession({
             roomId: res.roomId,
-            playerToken: res.playerToken || sessionToReconnect.playerToken,
+            playerToken: resolvedToken,
             playerIndex: res.myPlayerIndex,
-            playerName: sessionToReconnect.playerName || myProfile.name,
-            playerColor: sessionToReconnect.playerColor || myProfile.color,
+            playerName: resolvedName,
+            playerColor: resolvedColor,
             status: 'waiting',
           });
           setSavedSession(getSavedGameSession());
@@ -2589,21 +2629,23 @@ export default function App() {
   const handleSendWaitingChat = (text: string) => {
     if (!currentRoom) return;
     const socket = getSocket();
+    const meInRoom = currentRoom.players.find(p => p.playerIndex === myPlayerIndex);
     socket.emit('send_chat', {
       roomId: currentRoom.id,
       text,
-      senderName: myProfile.name,
-      senderColor: myProfile.color,
+      senderName: meInRoom?.name || myProfile.name,
+      senderColor: meInRoom?.color || myProfile.color,
     });
   };
 
   const handleSendInGameReaction = (emoji: string) => {
     if (!currentRoom) return;
     const socket = getSocket();
+    const meInRoom = currentRoom.players.find(p => p.playerIndex === myPlayerIndex);
     socket.emit('send_reaction', {
       roomId: currentRoom.id,
       emoji,
-      senderName: myProfile.name,
+      senderName: meInRoom?.name || myProfile.name,
     });
   };
 
