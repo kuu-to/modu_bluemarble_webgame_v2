@@ -181,6 +181,7 @@ export default function App() {
   const broadcastTimeoutRef = useRef<number | null>(null);
   const lastDecisionNoticeTimeoutRef = useRef<number | null>(null);
   const boardBroadcastRef = useRef<BoardBroadcastMessage | null>(null);
+  const dismissedBroadcastIdsRef = useRef<Set<string>>(new Set());
   const lastActionBroadcastTimeRef = useRef<number>(0);
 
   const playersRef = useRef<Player[]>(players);
@@ -335,9 +336,49 @@ export default function App() {
       setDecisionNotice(incomingState.lastDecisionNotice);
     }
 
-    if (incomingState.boardBroadcast !== undefined && incomingState.boardBroadcast !== null) {
-      setBoardBroadcast(incomingState.boardBroadcast);
-      boardBroadcastRef.current = incomingState.boardBroadcast;
+    if (incomingState.boardBroadcast !== undefined) {
+      const incomingBc = incomingState.boardBroadcast as BoardBroadcastMessage | null;
+      if (incomingBc === null) {
+        const currentBc = boardBroadcastRef.current;
+        // Only clear if there isn't a very recent local broadcast (< 500ms)
+        if (currentBc && (Date.now() - (currentBc.timestamp || 0) > 500)) {
+          if (broadcastTimeoutRef.current) {
+            window.clearTimeout(broadcastTimeoutRef.current);
+            broadcastTimeoutRef.current = null;
+          }
+          dismissedBroadcastIdsRef.current.add(currentBc.id);
+          setBoardBroadcast(null);
+          boardBroadcastRef.current = null;
+        }
+      } else {
+        const incomingTs = incomingBc.timestamp || Date.now();
+        const ageMs = Math.max(0, Date.now() - incomingTs);
+        const currentBc = boardBroadcastRef.current;
+        const alreadyDismissed = dismissedBroadcastIdsRef.current.has(incomingBc.id);
+        const alreadyShowingSame = currentBc?.id === incomingBc.id;
+        const currentIsNewer = Boolean(currentBc && (currentBc.timestamp || 0) > incomingTs);
+
+        if (!alreadyDismissed && !alreadyShowingSame && !currentIsNewer && ageMs < 6000) {
+          if (broadcastTimeoutRef.current) {
+            window.clearTimeout(broadcastTimeoutRef.current);
+            broadcastTimeoutRef.current = null;
+          }
+          setBoardBroadcast(incomingBc);
+          boardBroadcastRef.current = incomingBc;
+          if (incomingBc.category !== 'turn' && incomingBc.category !== 'roll') {
+            lastActionBroadcastTimeRef.current = incomingTs;
+          }
+          const remainingMs = Math.max(1200, 6000 - ageMs);
+          broadcastTimeoutRef.current = window.setTimeout(() => {
+            dismissedBroadcastIdsRef.current.add(incomingBc.id);
+            if (boardBroadcastRef.current?.id === incomingBc.id) {
+              setBoardBroadcast(null);
+              boardBroadcastRef.current = null;
+            }
+            broadcastTimeoutRef.current = null;
+          }, remainingMs);
+        }
+      }
     }
   }, [setDecisionNotice, triggerTurnBanner]);
 
@@ -376,21 +417,34 @@ export default function App() {
       window.clearTimeout(turnBannerTimeoutRef.current);
       turnBannerTimeoutRef.current = null;
     }
+    setBoardBroadcast(null);
+    boardBroadcastRef.current = null;
+    dismissedBroadcastIdsRef.current.clear();
     soundManager.stopAll();
   }, []);
 
-  const triggerBroadcast = useCallback((msg: Omit<BoardBroadcastMessage, 'id' | 'timestamp'>, emitSync: boolean = true) => {
+  const triggerBroadcast = useCallback((
+    msg: Omit<BoardBroadcastMessage, 'id' | 'timestamp'> | BoardBroadcastMessage,
+    emitSync: boolean = true
+  ) => {
     if (broadcastTimeoutRef.current) {
       window.clearTimeout(broadcastTimeoutRef.current);
       broadcastTimeoutRef.current = null;
     }
+    const existingMsg = msg as Partial<BoardBroadcastMessage>;
     const fullMsg: BoardBroadcastMessage = {
       ...msg,
-      id: Math.random().toString(),
-      timestamp: Date.now(),
+      id: existingMsg.id || `bc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: existingMsg.timestamp || Date.now(),
     };
+    if (dismissedBroadcastIdsRef.current.has(fullMsg.id)) {
+      return;
+    }
+    if (dismissedBroadcastIdsRef.current.size > 100) {
+      dismissedBroadcastIdsRef.current.clear();
+    }
     if (msg.category !== 'turn' && msg.category !== 'roll') {
-      lastActionBroadcastTimeRef.current = Date.now();
+      lastActionBroadcastTimeRef.current = fullMsg.timestamp;
     }
     setBoardBroadcast(fullMsg);
     boardBroadcastRef.current = fullMsg;
@@ -403,16 +457,22 @@ export default function App() {
       });
     }
 
+    const ageMs = Math.max(0, Date.now() - fullMsg.timestamp);
+    const ttlMs = Math.max(1200, 6000 - ageMs);
     broadcastTimeoutRef.current = window.setTimeout(() => {
-      setBoardBroadcast(null);
-      boardBroadcastRef.current = null;
+      dismissedBroadcastIdsRef.current.add(fullMsg.id);
+      if (boardBroadcastRef.current?.id === fullMsg.id) {
+        setBoardBroadcast(null);
+        boardBroadcastRef.current = null;
+      }
+      broadcastTimeoutRef.current = null;
       if (emitSync && isMultiplayerRef.current && currentRoomRef.current) {
         const socket = getSocket();
         socket.emit('board_broadcast_clear', {
           roomId: currentRoomRef.current.id,
         });
       }
-    }, 6000);
+    }, ttlMs);
   }, []);
 
   useEffect(() => {
@@ -542,6 +602,11 @@ export default function App() {
       ? overrides.lastDecisionNotice
       : lastDecisionNotice;
 
+    const freshBoardBroadcast =
+      boardBroadcastRef.current && (Date.now() - (boardBroadcastRef.current.timestamp || 0) < 6000)
+        ? boardBroadcastRef.current
+        : null;
+
     const payload = {
       players: playersRef.current,
       cells: cellsRef.current,
@@ -557,7 +622,7 @@ export default function App() {
       activeObserverModal: effectiveObserverModal,
       activeObserverDetail: effectiveObserverDetail,
       lastDecisionNotice: effectiveLastDecisionNotice,
-      boardBroadcast: boardBroadcastRef.current,
+      boardBroadcast: freshBoardBroadcast,
       remainingSeconds,
       gameOverData: gameOverDataRef.current,
       gameLogs,
@@ -801,6 +866,7 @@ export default function App() {
 
       setAppScreen('playing');
 
+      dismissedBroadcastIdsRef.current.clear();
       addLog(0, `🎲 실시간 2인 대전 시작! [${p1.name}] VS [${p2.name}]`, 'event');
       triggerBroadcast({
         category: 'turn',
@@ -812,7 +878,7 @@ export default function App() {
         detail: '주사위를 굴려 부를 축적하고 승리하세요!',
         badge: '1라운드 시작',
         badgeColor: 'emerald',
-      });
+      }, false);
       triggerTurnBanner(SPEED_CONFIGS[data.room.config.speed].bannerDurationMs);
     }
 
@@ -858,6 +924,9 @@ export default function App() {
       if (broadcastTimeoutRef.current) {
         window.clearTimeout(broadcastTimeoutRef.current);
         broadcastTimeoutRef.current = null;
+      }
+      if (boardBroadcastRef.current?.id) {
+        dismissedBroadcastIdsRef.current.add(boardBroadcastRef.current.id);
       }
       setBoardBroadcast(null);
       boardBroadcastRef.current = null;
@@ -1207,7 +1276,7 @@ export default function App() {
                 detail: `${activeP.name}님이 주사위 더블로 극적으로 탈출하여 ${total}칸 전진합니다!`,
                 badge: `더블 탈출 (${total}칸)`,
                 badgeColor: 'amber',
-              });
+              }, false);
               setPlayers(prev => prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: 0 } : p));
               playersRef.current = playersRef.current.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: 0 } : p);
             }
@@ -1230,7 +1299,7 @@ export default function App() {
                 detail: `${activeP.name}님이 탈출에 실패했습니다. (남은 격리: ${remTurns}턴)`,
                 badge: '탈출 실패',
                 badgeColor: 'rose',
-              });
+              }, false);
               setPlayers(prev => prev.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: remTurns } : p));
               playersRef.current = playersRef.current.map(p => p.id === activeP.id ? { ...p, islandTurnsLeft: remTurns } : p);
             }
@@ -1250,7 +1319,7 @@ export default function App() {
             detail: `${activeP.name}님이 ${total}칸 전진합니다.`,
             badge: isDoubleVal ? `더블 찬스 (${doubleCountVal}회)` : '이동 중',
             badgeColor: isDoubleVal ? 'amber' : 'emerald',
-          });
+          }, false);
         }
 
         // Animate token movement step by step
@@ -1295,7 +1364,7 @@ export default function App() {
           detail: `${player.name}님이 출발점을 한 바퀴 돌아 보너스 급여를 수령했습니다!`,
           badge: `월급 +${SALARY_AMOUNT}만`,
           badgeColor: 'emerald',
-        });
+        }, !isRemote);
         setPlayers(prev => {
           const next = prev.map(p => p.id === player.id ? { ...p, money: p.money + SALARY_AMOUNT } : p);
           playersRef.current = next;

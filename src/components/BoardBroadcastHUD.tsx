@@ -1,7 +1,7 @@
 import React from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { BoardBroadcastMessage } from '../types';
-import { Sparkles, AlertTriangle, Building2, Coins, Key, Rocket, Palmtree, ArrowRight } from 'lucide-react';
+import { Sparkles, Building2, Coins, Key, Rocket, Palmtree, ArrowRight } from 'lucide-react';
 
 interface BoardBroadcastHUDProps {
   broadcast: BoardBroadcastMessage | null;
@@ -19,6 +19,7 @@ export const BoardBroadcastHUD: React.FC<BoardBroadcastHUDProps> = ({
   // Category-specific color schemes and styles
   const getCategoryStyles = (category?: string) => {
     switch (category) {
+      case 'toll':
       case 'toll_due':
       case 'toll_paid':
       case 'tax':
@@ -62,6 +63,7 @@ export const BoardBroadcastHUD: React.FC<BoardBroadcastHUDProps> = ({
           icon: <ArrowRight className="w-4 h-4 text-slate-400" />
         };
       case 'golden_key':
+      case 'landmark':
         return {
           bg: 'bg-gradient-to-r from-amber-950/95 via-yellow-900/90 to-amber-950/95',
           border: 'border-amber-400/90 shadow-[0_0_25px_rgba(251,191,36,0.45)]',
@@ -113,74 +115,71 @@ export const BoardBroadcastHUD: React.FC<BoardBroadcastHUDProps> = ({
 
   return (
     <div className="w-full max-w-[360px] sm:max-w-[460px] mx-auto min-h-[62px] sm:min-h-[72px] flex items-center justify-center relative z-30">
-      <AnimatePresence mode="wait">
-        {broadcast ? (
-          <motion.div
-            key={broadcast.id}
-            initial={{ opacity: 0, y: -8, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.95 }}
-            transition={{ duration: 0.25, ease: 'easeOut' }}
-            className={`w-full py-2 px-3 sm:py-2.5 sm:px-3.5 rounded-xl backdrop-blur-md border ${style.border} ${style.bg} flex flex-col justify-center relative overflow-hidden shadow-lg`}
-          >
-            {/* Top row: Actor Badge + Category Badge */}
-            <div className="flex items-center justify-between gap-1.5 mb-1">
-              <div className="flex items-center gap-1.5 overflow-hidden">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0 animate-ping"
-                  style={{ backgroundColor: broadcast.playerColor }}
-                />
-                <span
-                  className="font-bold text-[11px] sm:text-xs truncate max-w-[140px] sm:max-w-[180px]"
-                  style={{ color: broadcast.playerColor }}
-                >
-                  {broadcast.isAI ? `🤖 ${broadcast.playerName} (AI)` : `👤 ${broadcast.playerName}`}
-                </span>
-              </div>
-
-              {broadcast.badge && (
-                <span className={`text-[10px] sm:text-[11px] px-2 py-0.5 rounded font-black tracking-tight shrink-0 shadow-xs ${style.badgeBg}`}>
-                  {broadcast.badge}
-                </span>
-              )}
-            </div>
-
-            {/* Middle row: Action Title */}
-            <div className="flex items-center gap-1.5">
-              {style.icon}
-              <h4 className={`text-xs sm:text-sm font-black font-display tracking-tight leading-snug drop-shadow-xs break-keep ${style.titleColor}`}>
-                {broadcast.title}
-              </h4>
-            </div>
-
-            {/* Bottom row: Detailed subtext */}
-            {broadcast.detail && (
-              <p className={`text-[10.5px] sm:text-[11.5px] font-medium leading-normal mt-0.5 pl-5.5 break-keep ${style.textColor}`}>
-                {broadcast.detail}
-              </p>
-            )}
-          </motion.div>
-        ) : (
-          <motion.div
-            key="idle"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="w-full py-2 px-3 sm:py-2.5 sm:px-3.5 rounded-xl bg-slate-950/80 backdrop-blur-md border border-slate-700/80 flex items-center justify-between text-slate-300 text-xs shadow-md"
-          >
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: activePlayerColor }} />
-              <span className="font-bold" style={{ color: activePlayerColor }}>
-                {isAI ? `🤖 ${activePlayerName} (AI)` : `👤 ${activePlayerName}`}
+      {broadcast ? (
+        <motion.div
+          key={broadcast.id}
+          initial={{ opacity: 0, y: -6, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className={`w-full py-2 px-3 sm:py-2.5 sm:px-3.5 rounded-xl backdrop-blur-md border ${style.border} ${style.bg} flex flex-col justify-center relative overflow-hidden shadow-lg`}
+        >
+          {/* Top row: Actor Badge + Category Badge */}
+          <div className="flex items-center justify-between gap-1.5 mb-1">
+            <div className="flex items-center gap-1.5 overflow-hidden">
+              <span
+                className="w-2 h-2 rounded-full shrink-0 animate-ping"
+                style={{ backgroundColor: broadcast.playerColor }}
+              />
+              <span
+                className="font-bold text-[11px] sm:text-xs truncate max-w-[140px] sm:max-w-[180px]"
+                style={{ color: broadcast.playerColor }}
+              >
+                {broadcast.isAI ? `🤖 ${broadcast.playerName} (AI)` : `👤 ${broadcast.playerName}`}
               </span>
-              <span className="text-slate-400">차례</span>
             </div>
-            <span className="text-emerald-300 font-semibold text-[11px]">
-              {isAI ? '컴퓨터 차례 진행 중...' : '🎲 주사위를 굴려주세요'}
+
+            {broadcast.badge && (
+              <span className={`text-[10px] sm:text-[11px] px-2 py-0.5 rounded font-black tracking-tight shrink-0 shadow-xs ${style.badgeBg}`}>
+                {broadcast.badge}
+              </span>
+            )}
+          </div>
+
+          {/* Middle row: Action Title */}
+          <div className="flex items-center gap-1.5">
+            {style.icon}
+            <h4 className={`text-xs sm:text-sm font-black font-display tracking-tight leading-snug drop-shadow-xs break-keep ${style.titleColor}`}>
+              {broadcast.title}
+            </h4>
+          </div>
+
+          {/* Bottom row: Detailed subtext */}
+          {broadcast.detail && (
+            <p className={`text-[10.5px] sm:text-[11.5px] font-medium leading-normal mt-0.5 pl-5.5 break-keep ${style.textColor}`}>
+              {broadcast.detail}
+            </p>
+          )}
+        </motion.div>
+      ) : (
+        <motion.div
+          key="idle"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.15 }}
+          className="w-full py-2 px-3 sm:py-2.5 sm:px-3.5 rounded-xl bg-slate-950/80 backdrop-blur-md border border-slate-700/80 flex items-center justify-between text-slate-300 text-xs shadow-md"
+        >
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: activePlayerColor }} />
+            <span className="font-bold" style={{ color: activePlayerColor }}>
+              {isAI ? `🤖 ${activePlayerName} (AI)` : `👤 ${activePlayerName}`}
             </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <span className="text-slate-400">차례</span>
+          </div>
+          <span className="text-emerald-300 font-semibold text-[11px]">
+            {isAI ? '컴퓨터 차례 진행 중...' : '🎲 주사위를 굴려주세요'}
+          </span>
+        </motion.div>
+      )}
     </div>
   );
 };
