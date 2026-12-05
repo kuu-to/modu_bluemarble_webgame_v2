@@ -202,6 +202,7 @@ export default function App() {
   const lastHandledTurnBannerNonceRef = useRef<number>(0);
   const turnCountRef = useRef<number>(turnCount);
   const bannerDurationRef = useRef<number>(speedConfig.bannerDurationMs);
+  const remainingSecondsRef = useRef<number | null>(remainingSeconds);
 
   useEffect(() => { playersRef.current = players; }, [players]);
   useEffect(() => { cellsRef.current = cells; }, [cells]);
@@ -214,6 +215,7 @@ export default function App() {
   useEffect(() => { socialFundRef.current = socialFund; }, [socialFund]);
   useEffect(() => { turnCountRef.current = turnCount; }, [turnCount]);
   useEffect(() => { bannerDurationRef.current = speedConfig.bannerDurationMs; }, [speedConfig.bannerDurationMs]);
+  useEffect(() => { remainingSecondsRef.current = remainingSeconds; }, [remainingSeconds]);
 
   const triggerTurnBanner = useCallback((durationMs?: number) => {
     if (turnBannerTimeoutRef.current) {
@@ -299,7 +301,17 @@ export default function App() {
       setSocialFund(incomingState.socialFund);
     }
     if (incomingState.remainingSeconds !== undefined) {
-      setRemainingSeconds(incomingState.remainingSeconds);
+      if (incomingState.remainingSeconds === null) {
+        remainingSecondsRef.current = null;
+        setRemainingSeconds(null);
+      } else if (
+        remainingSecondsRef.current === null ||
+        incomingState.remainingSeconds === 0 ||
+        Math.abs(remainingSecondsRef.current - incomingState.remainingSeconds) > 2
+      ) {
+        remainingSecondsRef.current = incomingState.remainingSeconds;
+        setRemainingSeconds(incomingState.remainingSeconds);
+      }
     }
     if (incomingState.currentDice) {
       setCurrentDice(incomingState.currentDice);
@@ -479,6 +491,85 @@ export default function App() {
     soundManager.enabled = soundEnabled;
   }, [soundEnabled]);
 
+  // Handle Game Time Limit Expiration
+  const handleTimeExpired = useCallback(() => {
+    if (gameOverDataRef.current) return;
+    const playerList = playersRef.current;
+    if (!playerList.length) return;
+
+    const sorted = [...playerList].sort((a, b) => {
+      if (a.isBankrupt !== b.isBankrupt) return a.isBankrupt ? 1 : -1;
+      return b.totalAssets - a.totalAssets;
+    });
+
+    const winner = sorted[0];
+    soundManager.playVictory();
+    const result: GameOverResult = {
+      winner,
+      rankings: sorted,
+      reason: '⏱️ 제한 시간 종료! 총 자산(땅+건물+현금-빚) 최고 보유자 승리!',
+    };
+    setGameOverData(result);
+    gameOverDataRef.current = result;
+    setShowGameOverModal(true);
+    setActiveModal('game_over');
+    setIsTurnBusy(false);
+    setIsRolling(false);
+    setIsTumbling(false);
+    triggerBroadcast({
+      category: 'turn',
+      playerId: winner.id,
+      playerName: winner.name,
+      playerColor: winner.color,
+      isAI: winner.isAI,
+      title: `🏆 [${winner.name}] 제한 시간 종료 최종 우승!`,
+      detail: `최종 순자산 ${winner.totalAssets}만 원으로 1위를 차지했습니다!`,
+      badge: '시간 종료 승리',
+      badgeColor: 'amber',
+    });
+
+    if (isMultiplayerRef.current && currentRoomRef.current) {
+      const socket = getSocket();
+      socket.emit('sync_game_state', {
+        roomId: currentRoomRef.current.id,
+        gameState: {
+          players: playersRef.current,
+          cells: cellsRef.current,
+          activePlayerIndex: activePlayerIndexRef.current,
+          turnCount: turnCountRef.current,
+          turnBannerNonce: turnBannerNonceRef.current,
+          socialFund: socialFundRef.current,
+          remainingSeconds: 0,
+          gameOverData: result,
+          activeModal: 'game_over',
+        },
+      });
+    }
+  }, [triggerBroadcast]);
+
+  // Time Limit Countdown Interval
+  const isTimerActive = appScreen === 'playing' && remainingSeconds !== null && remainingSeconds > 0 && !gameOverData;
+  const isTimeExpired = appScreen === 'playing' && remainingSeconds !== null && remainingSeconds <= 0 && !gameOverData;
+
+  useEffect(() => {
+    if (isTimeExpired) {
+      handleTimeExpired();
+      return;
+    }
+    if (!isTimerActive) return;
+
+    const timer = window.setInterval(() => {
+      setRemainingSeconds(prev => {
+        if (prev === null) return null;
+        const next = prev > 0 ? prev - 1 : 0;
+        remainingSecondsRef.current = next;
+        return next;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [isTimerActive, isTimeExpired, handleTimeExpired]);
+
   // Floating cash animation (synced to both players in multiplayer)
   const showFloatingEffect = useCallback((
     playerId: number,
@@ -623,7 +714,7 @@ export default function App() {
       activeObserverDetail: effectiveObserverDetail,
       lastDecisionNotice: effectiveLastDecisionNotice,
       boardBroadcast: freshBoardBroadcast,
-      remainingSeconds,
+      remainingSeconds: remainingSecondsRef.current,
       gameOverData: gameOverDataRef.current,
       gameLogs,
       ...overrides,
@@ -852,8 +943,11 @@ export default function App() {
       }));
 
       if (data.room.config.timeLimitMinutes > 0) {
-        setRemainingSeconds(data.room.config.timeLimitMinutes * 60);
+        const totalSec = data.room.config.timeLimitMinutes * 60;
+        remainingSecondsRef.current = totalSec;
+        setRemainingSeconds(totalSec);
       } else {
+        remainingSecondsRef.current = null;
         setRemainingSeconds(null);
       }
 
@@ -3044,6 +3138,8 @@ export default function App() {
     gameOverDataRef.current = null;
     setShowGameOverModal(false);
     setDebtModalData(null);
+    remainingSecondsRef.current = null;
+    setRemainingSeconds(null);
 
     if (isMultiplayer && currentRoom) {
       const socket = getSocket();
@@ -3098,8 +3194,11 @@ export default function App() {
     setSocialFund(50);
 
     if (config.timeLimitMinutes) {
-      setRemainingSeconds(config.timeLimitMinutes * 60);
+      const totalSec = config.timeLimitMinutes * 60;
+      remainingSecondsRef.current = totalSec;
+      setRemainingSeconds(totalSec);
     } else {
+      remainingSecondsRef.current = null;
       setRemainingSeconds(null);
     }
 
