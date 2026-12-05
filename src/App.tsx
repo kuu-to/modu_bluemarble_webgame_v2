@@ -501,9 +501,11 @@ export default function App() {
     });
   };
 
+  const isGatePassed = appScreen !== 'gate';
+
   // Socket Connection & Event Listeners
   useEffect(() => {
-    if (appScreen === 'gate') return;
+    if (!isGatePassed) return;
 
     const socket = getSocket('964');
 
@@ -833,7 +835,7 @@ export default function App() {
       socket.off('board_broadcast_clear', onBoardBroadcastClear);
       socket.off('add_game_log', onAddGameLog);
     };
-  }, [appScreen, registerTimer, restoreGameState]);
+  }, [isGatePassed, registerTimer, restoreGameState]);
 
   // Check URL query param for room code on mount or auto-reconnect recent in-game session
   useEffect(() => {
@@ -2436,7 +2438,7 @@ export default function App() {
   const emitLobbyRequest = (event: string, payload: any, onResponse: (err: any, res: any) => void) => {
     const socket = getSocket('964');
     const runEmit = () => {
-      socket.timeout(6000).emit(event, payload, onResponse);
+      socket.timeout(12000).emit(event, payload, onResponse);
     };
 
     if (socket.connected) {
@@ -2451,7 +2453,7 @@ export default function App() {
       settled = true;
       socket.off('connect', onReady);
       onResponse(new Error('CONNECT_TIMEOUT'), null);
-    }, 5000);
+    }, 10000);
 
     const onReady = () => {
       if (settled) return;
@@ -2471,7 +2473,7 @@ export default function App() {
 
     emitLobbyRequest('create_room', {
       accessCode: '964',
-      customRoomId: customCode?.trim().toUpperCase(),
+      customRoomId: customCode?.replace(/\s+/g, '').toUpperCase(),
       playerName: myProfile.name,
       playerColor: myProfile.color,
       playerToken: freshToken,
@@ -2510,6 +2512,7 @@ export default function App() {
   const handleJoinRoom = (roomId: string) => {
     const normalizedRoomId = (roomId || '')
       .replace(/방\s*코드\s*:?/gi, '')
+      .replace(/\s+/g, '')
       .trim()
       .toUpperCase();
     if (!normalizedRoomId) {

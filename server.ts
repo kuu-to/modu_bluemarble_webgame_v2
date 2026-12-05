@@ -45,6 +45,7 @@ function generatePlayerToken(): string {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json());
 
   const server = http.createServer(app);
@@ -53,6 +54,8 @@ async function startServer() {
       origin: '*',
       methods: ['GET', 'POST'],
     },
+    pingTimeout: 60000,
+    pingInterval: 25000,
   });
 
   const rooms = new Map<string, RoomData>();
@@ -70,7 +73,7 @@ async function startServer() {
 
   // API Routes
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', activeRooms: rooms.size });
+    res.json({ status: 'ok', activeRooms: rooms.size, version: '2026-12-05-r3' });
   });
 
   // Verify secret access code (964)
@@ -764,8 +767,15 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+      },
+    }));
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

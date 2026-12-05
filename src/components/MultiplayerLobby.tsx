@@ -85,6 +85,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
     e.preventDefault();
     const normalizedCode = inputRoomCode
       .replace(/방\s*코드\s*:?/gi, '')
+      .replace(/\s+/g, '')
       .trim()
       .toUpperCase();
     if (!normalizedCode) return;
