@@ -91,6 +91,8 @@ export default function App() {
       color: 'red',
     };
   });
+  const myProfileRef = useRef<{ name: string; color: AirplaneColorId }>(myProfile);
+  const [invitedRoomCode, setInvitedRoomCode] = useState<string | null>(null);
   const [savedSession, setSavedSession] = useState<SavedGameSession | null>(() => getSavedGameSession());
   const playerTokenRef = useRef<string | null>(getOrCreateTabToken());
 
@@ -841,14 +843,14 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
-    const normalizedRoom = roomParam ? roomParam.trim().toUpperCase() : '';
-    if (normalizedRoom && appScreen === 'lobby' && socketConnected && handledInviteRoomRef.current !== normalizedRoom) {
+    const normalizedRoom = roomParam ? roomParam.replace(/\s+/g, '').trim().toUpperCase() : '';
+    if (normalizedRoom && appScreen === 'lobby' && handledInviteRoomRef.current !== normalizedRoom) {
       handledInviteRoomRef.current = normalizedRoom;
       params.delete('room');
       const nextSearch = params.toString();
       const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
       window.history.replaceState({}, '', nextUrl);
-      handleJoinRoom(normalizedRoom);
+      setInvitedRoomCode(normalizedRoom);
       return;
     }
 
@@ -2465,17 +2467,23 @@ export default function App() {
   };
 
   // Lobby Handlers
-  const handleCreateRoom = (customCode?: string, config?: any) => {
+  const handleCreateRoom = (
+    customCode?: string,
+    config?: any,
+    profileOverride?: { name?: string; color?: AirplaneColorId }
+  ) => {
     setIsLobbyLoading(true);
     setLobbyError(null);
     const freshToken = createFreshPlayerToken();
     playerTokenRef.current = freshToken;
+    const effectiveName = (profileOverride?.name || myProfileRef.current.name).trim() || '플레이어 1';
+    const effectiveColor = profileOverride?.color || myProfileRef.current.color;
 
     emitLobbyRequest('create_room', {
       accessCode: '964',
       customRoomId: customCode?.replace(/\s+/g, '').toUpperCase(),
-      playerName: myProfile.name,
-      playerColor: myProfile.color,
+      playerName: effectiveName,
+      playerColor: effectiveColor,
       playerToken: freshToken,
       config,
     }, (err: any, res: any) => {
@@ -2498,8 +2506,8 @@ export default function App() {
           roomId: res.roomId,
           playerToken: res.playerToken || freshToken,
           playerIndex: 0,
-          playerName: myProfile.name,
-          playerColor: myProfile.color,
+          playerName: effectiveName,
+          playerColor: effectiveColor,
           status: 'waiting',
         });
         setSavedSession(getSavedGameSession());
@@ -2509,7 +2517,10 @@ export default function App() {
     });
   };
 
-  const handleJoinRoom = (roomId: string) => {
+  const handleJoinRoom = (
+    roomId: string,
+    profileOverride?: { name?: string; color?: AirplaneColorId }
+  ) => {
     const normalizedRoomId = (roomId || '')
       .replace(/방\s*코드\s*:?/gi, '')
       .replace(/\s+/g, '')
@@ -2524,12 +2535,14 @@ export default function App() {
     setLobbyError(null);
     const freshToken = createFreshPlayerToken();
     playerTokenRef.current = freshToken;
+    const effectiveName = (profileOverride?.name || myProfileRef.current.name).trim() || '플레이어 1';
+    const effectiveColor = profileOverride?.color || myProfileRef.current.color;
 
     emitLobbyRequest('join_room', {
       accessCode: '964',
       roomId: normalizedRoomId,
-      playerName: myProfile.name,
-      playerColor: myProfile.color,
+      playerName: effectiveName,
+      playerColor: effectiveColor,
       playerToken: freshToken,
     }, (err: any, res: any) => {
       setIsLobbyLoading(false);
@@ -2538,6 +2551,7 @@ export default function App() {
         return;
       }
       if (res?.success) {
+        setInvitedRoomCode(null);
         setCurrentRoom(res.room);
         setMyPlayerIndex(res.myPlayerIndex);
         myPlayerIndexRef.current = res.myPlayerIndex;
@@ -2548,8 +2562,8 @@ export default function App() {
         setIsMultiplayer(true);
 
         const meInRoom = res.room?.players?.find((p: any) => p.playerIndex === res.myPlayerIndex);
-        const resolvedName = meInRoom?.name || myProfile.name;
-        const resolvedColor = (meInRoom?.color as AirplaneColorId) || myProfile.color;
+        const resolvedName = meInRoom?.name || effectiveName;
+        const resolvedColor = (meInRoom?.color as AirplaneColorId) || effectiveColor;
 
         if (res.isReconnecting || res.room?.status === 'in_game') {
           if (res.gameState) {
@@ -2729,11 +2743,13 @@ export default function App() {
   };
 
   const handleUpdateProfile = (name: string, color: AirplaneColorId) => {
-    setMyProfile({ name, color });
-    saveSavedUserProfile({ name, color });
+    const cleanName = name.trim() || '플레이어 1';
+    myProfileRef.current = { name: cleanName, color };
+    setMyProfile({ name: cleanName, color });
+    saveSavedUserProfile({ name: cleanName, color });
     if (currentRoom) {
       const socket = getSocket();
-      socket.emit('update_profile', { roomId: currentRoom.id, name, color });
+      socket.emit('update_profile', { roomId: currentRoom.id, name: cleanName, color });
     }
   };
 
@@ -2760,6 +2776,7 @@ export default function App() {
         socketConnected={socketConnected}
         playerName={myProfile.name}
         playerColor={myProfile.color}
+        invitedRoomCode={invitedRoomCode}
         savedSession={savedSession}
         onReconnectSession={handleReconnectSession}
         onClearSavedSession={handleClearSavedSession}

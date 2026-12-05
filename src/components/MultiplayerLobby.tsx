@@ -24,12 +24,13 @@ interface MultiplayerLobbyProps {
   socketConnected: boolean;
   playerName: string;
   playerColor: AirplaneColorId;
+  invitedRoomCode?: string | null;
   savedSession?: SavedGameSession | null;
   onReconnectSession?: (session: SavedGameSession) => void;
   onClearSavedSession?: () => void;
   onUpdateProfile: (name: string, color: AirplaneColorId) => void;
-  onCreateRoom: (customCode?: string, config?: { speed: 'normal' | 'fast' | 'turbo'; timeLimitMinutes: number; initialMoney: number }) => void;
-  onJoinRoom: (roomId: string) => void;
+  onCreateRoom: (customCode?: string, config?: { speed: 'normal' | 'fast' | 'turbo'; timeLimitMinutes: number; initialMoney: number }, profileOverride?: { name?: string; color?: AirplaneColorId }) => void;
+  onJoinRoom: (roomId: string, profileOverride?: { name?: string; color?: AirplaneColorId }) => void;
   onStartOfflineMode: () => void;
   onLogoutCode: () => void;
   isLoading: boolean;
@@ -40,6 +41,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   socketConnected,
   playerName,
   playerColor,
+  invitedRoomCode,
   savedSession,
   onReconnectSession,
   onClearSavedSession,
@@ -51,12 +53,19 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
   isLoading,
   errorMessage
 }) => {
-  const [activeTab, setActiveTab] = useState<'create' | 'join'>('create');
-  const [inputRoomCode, setInputRoomCode] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<'create' | 'join'>(invitedRoomCode ? 'join' : 'create');
+  const [inputRoomCode, setInputRoomCode] = useState<string>(invitedRoomCode || '');
   const [customRoomCode, setCustomRoomCode] = useState<string>('');
   const [gameSpeed, setGameSpeed] = useState<'normal' | 'fast' | 'turbo'>('normal');
   const [timeLimit, setTimeLimit] = useState<number>(60);
   const [nameInput, setNameInput] = useState<string>(playerName);
+
+  React.useEffect(() => {
+    if (invitedRoomCode) {
+      setActiveTab('join');
+      setInputRoomCode(invitedRoomCode);
+    }
+  }, [invitedRoomCode]);
 
   const colors: AirplaneColorId[] = ['red', 'blue', 'yellow', 'white'];
 
@@ -73,12 +82,15 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmedName = nameInput.trim() || '플레이어 1';
+    setNameInput(trimmedName);
+    onUpdateProfile(trimmedName, playerColor);
     soundManager.playDiceRoll(200);
     onCreateRoom(customRoomCode.trim() || undefined, {
       speed: gameSpeed,
       timeLimitMinutes: timeLimit,
       initialMoney: 300
-    });
+    }, { name: trimmedName, color: playerColor });
   };
 
   const handleJoinSubmit = (e: React.FormEvent) => {
@@ -89,8 +101,11 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
       .trim()
       .toUpperCase();
     if (!normalizedCode) return;
+    const trimmedName = nameInput.trim() || '플레이어 1';
+    setNameInput(trimmedName);
+    onUpdateProfile(trimmedName, playerColor);
     soundManager.playDiceRoll(200);
-    onJoinRoom(normalizedCode);
+    onJoinRoom(normalizedCode, { name: trimmedName, color: playerColor });
   };
 
   return (
@@ -154,15 +169,19 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           {/* Nickname Input */}
           <div className="w-full mb-4">
             <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">
-              닉네임
+              닉네임 {invitedRoomCode ? <span className="text-amber-300">(입장 전 원하는 이름을 입력하세요!)</span> : null}
             </label>
             <input
               type="text"
-              maxLength={10}
+              maxLength={12}
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
               onBlur={handleNameBlur}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-slate-700 focus:border-amber-400 text-slate-100 text-sm font-bold outline-none transition-all"
+              className={`w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border text-slate-100 text-sm font-bold outline-none transition-all ${
+                invitedRoomCode
+                  ? 'border-amber-400/80 focus:border-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.2)]'
+                  : 'border-slate-700 focus:border-amber-400'
+              }`}
               placeholder="플레이어 이름"
             />
           </div>
@@ -402,6 +421,12 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
             /* JOIN ROOM FORM */
             <form onSubmit={handleJoinSubmit} className="flex-1 flex flex-col justify-between">
               <div className="space-y-4">
+                {invitedRoomCode && (
+                  <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs text-emerald-200 leading-relaxed">
+                    초대 링크 방 코드 <span className="font-mono font-black text-amber-300">{invitedRoomCode}</span>가 입력되었습니다. 왼쪽에서 <strong>닉네임과 비행기 색상</strong>을 설정한 뒤 입장하세요!
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-400 mb-1.5">
                     친구에게 받은 방 코드 (4자리 또는 커스텀 코드)

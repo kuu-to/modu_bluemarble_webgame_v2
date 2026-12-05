@@ -511,8 +511,21 @@ async function startServer() {
       if (!room || room.status === 'in_game') return;
       const player = room.players.find(p => p.socketId === socket.id);
       if (player) {
-        if (payload.name) player.name = payload.name.trim();
-        if (payload.color) player.color = payload.color;
+        const trimmedName = payload.name?.trim().slice(0, 12);
+        if (trimmedName) {
+          const collides = room.players.some(
+            p => p !== player && p.name.trim().toLowerCase() === trimmedName.toLowerCase()
+          );
+          player.name = collides
+            ? (trimmedName === '플레이어 1' ? '플레이어 2' : `${trimmedName} (2)`)
+            : trimmedName;
+        }
+        if (payload.color) {
+          const colorTaken = room.players.some(p => p !== player && p.color === payload.color);
+          if (!colorTaken) {
+            player.color = payload.color;
+          }
+        }
         io.to(room.id).emit('room_updated', room);
       }
     });

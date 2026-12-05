@@ -74,6 +74,15 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
   const opponent = room.players.find(p => p.playerIndex !== myPlayerIndex);
   const isHost = me?.isHost;
 
+  const [nicknameDraft, setNicknameDraft] = useState<string>(me?.name || '');
+  const [nameSavedFlash, setNameSavedFlash] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (me?.name) {
+      setNicknameDraft(me.name);
+    }
+  }, [me?.name]);
+
   const colors: AirplaneColorId[] = ['red', 'blue', 'yellow', 'white'];
 
   useEffect(() => {
@@ -131,7 +140,17 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
 
   const handleSelectColor = (c: AirplaneColorId) => {
     soundManager.playTilePass();
-    onUpdateProfile(me.name, c);
+    onUpdateProfile(nicknameDraft.trim() || me.name, c);
+  };
+
+  const handleSaveNickname = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = nicknameDraft.trim();
+    if (!clean) return;
+    soundManager.playTilePass();
+    onUpdateProfile(clean, me.color as AirplaneColorId);
+    setNameSavedFlash(true);
+    setTimeout(() => setNameSavedFlash(false), 1500);
   };
 
   const canStart = isHost && room.players.length === 2 && (opponent?.isReady || true);
@@ -243,31 +262,50 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
                 </div>
               </div>
 
-              {/* Color picker for Player 0 if it's me */}
+              {/* Name & Color picker for Player 0 if it's me */}
               {me.playerIndex === 0 && (
-                <div className="mt-4 pt-3 border-t border-slate-800/80">
-                  <div className="text-[11px] font-semibold text-slate-400 mb-1.5">내 비행기 색상 변경:</div>
-                  <div className="flex items-center gap-2">
-                    {colors.map(c => {
-                      const isTaken = opponent?.color === c;
-                      const isSelected = me.color === c;
-                      return (
-                        <button
-                          key={c}
-                          disabled={isTaken}
-                          onClick={() => handleSelectColor(c)}
-                          className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
-                            isSelected
-                              ? 'border-amber-400 bg-slate-800 scale-105 shadow-[0_0_10px_rgba(251,191,36,0.4)]'
-                              : isTaken
-                              ? 'border-slate-800 bg-slate-950 opacity-30 cursor-not-allowed'
-                              : 'border-slate-700 bg-slate-900/60 hover:bg-slate-800'
-                          }`}
-                        >
-                          <AirplanePiece colorId={c} size="xs" />
-                        </button>
-                      );
-                    })}
+                <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-3">
+                  <form onSubmit={handleSaveNickname} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={nicknameDraft}
+                      onChange={(e) => setNicknameDraft(e.target.value)}
+                      placeholder="내 닉네임"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 focus:border-amber-400 text-xs font-bold text-slate-100 outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!nicknameDraft.trim() || nicknameDraft.trim() === me.name}
+                      className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-[11px] font-black transition-all cursor-pointer shrink-0"
+                    >
+                      {nameSavedFlash ? '변경됨!' : '이름 변경'}
+                    </button>
+                  </form>
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-400 mb-1.5">내 비행기 색상 변경:</div>
+                    <div className="flex items-center gap-2">
+                      {colors.map(c => {
+                        const isTaken = opponent?.color === c;
+                        const isSelected = me.color === c;
+                        return (
+                          <button
+                            key={c}
+                            disabled={isTaken}
+                            onClick={() => handleSelectColor(c)}
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
+                              isSelected
+                                ? 'border-amber-400 bg-slate-800 scale-105 shadow-[0_0_10px_rgba(251,191,36,0.4)]'
+                                : isTaken
+                                ? 'border-slate-800 bg-slate-950 opacity-30 cursor-not-allowed'
+                                : 'border-slate-700 bg-slate-900/60 hover:bg-slate-800'
+                            }`}
+                          >
+                            <AirplanePiece colorId={c} size="xs" />
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -314,31 +352,50 @@ export const WaitingRoom: React.FC<WaitingRoomProps> = ({
                 </div>
               </div>
 
-              {/* Color picker for Player 1 if it's me */}
+              {/* Name & Color picker for Player 1 if it's me */}
               {me.playerIndex === 1 && (
-                <div className="mt-4 pt-3 border-t border-slate-800/80">
-                  <div className="text-[11px] font-semibold text-slate-400 mb-1.5">내 비행기 색상 변경:</div>
-                  <div className="flex items-center gap-2">
-                    {colors.map(c => {
-                      const isTaken = room.players[0]?.color === c;
-                      const isSelected = me.color === c;
-                      return (
-                        <button
-                          key={c}
-                          disabled={isTaken}
-                          onClick={() => handleSelectColor(c)}
-                          className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
-                            isSelected
-                              ? 'border-emerald-400 bg-slate-800 scale-105 shadow-[0_0_10px_rgba(52,211,153,0.4)]'
-                              : isTaken
-                              ? 'border-slate-800 bg-slate-950 opacity-30 cursor-not-allowed'
-                              : 'border-slate-700 bg-slate-900/60 hover:bg-slate-800'
-                          }`}
-                        >
-                          <AirplanePiece colorId={c} size="xs" />
-                        </button>
-                      );
-                    })}
+                <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-3">
+                  <form onSubmit={handleSaveNickname} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={nicknameDraft}
+                      onChange={(e) => setNicknameDraft(e.target.value)}
+                      placeholder="내 닉네임"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 focus:border-emerald-400 text-xs font-bold text-slate-100 outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!nicknameDraft.trim() || nicknameDraft.trim() === me.name}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-[11px] font-black transition-all cursor-pointer shrink-0"
+                    >
+                      {nameSavedFlash ? '변경됨!' : '이름 변경'}
+                    </button>
+                  </form>
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-400 mb-1.5">내 비행기 색상 변경:</div>
+                    <div className="flex items-center gap-2">
+                      {colors.map(c => {
+                        const isTaken = room.players[0]?.color === c;
+                        const isSelected = me.color === c;
+                        return (
+                          <button
+                            key={c}
+                            disabled={isTaken}
+                            onClick={() => handleSelectColor(c)}
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
+                              isSelected
+                                ? 'border-emerald-400 bg-slate-800 scale-105 shadow-[0_0_10px_rgba(52,211,153,0.4)]'
+                                : isTaken
+                                ? 'border-slate-800 bg-slate-950 opacity-30 cursor-not-allowed'
+                                : 'border-slate-700 bg-slate-900/60 hover:bg-slate-800'
+                            }`}
+                          >
+                            <AirplanePiece colorId={c} size="xs" />
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
