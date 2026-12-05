@@ -10,6 +10,8 @@ interface GoldenKeyModalProps {
 
 export const GoldenKeyModal: React.FC<GoldenKeyModalProps> = ({ card, onConfirm }) => {
   const isEscapeCard = card.type === 'escape_card';
+  const isFreePassCard = card.type === 'free_pass_card';
+  const isInventoryCard = isEscapeCard || isFreePassCard;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
@@ -44,7 +46,7 @@ export const GoldenKeyModal: React.FC<GoldenKeyModalProps> = ({ card, onConfirm 
             animate={{ scale: [1, 1.15, 1], rotate: [0, 5, -5, 0] }}
             transition={{ repeat: Infinity, duration: 2.5 }}
             className={`w-20 h-20 rounded-2xl p-1 flex items-center justify-center text-4xl shadow-xl border-2 ${
-              isEscapeCard
+              isInventoryCard
                 ? 'bg-gradient-to-br from-purple-500 via-indigo-600 to-purple-800 border-purple-300 shadow-purple-500/30'
                 : 'bg-gradient-to-br from-amber-400 to-amber-700 border-amber-300 shadow-amber-500/20'
             }`}
@@ -57,7 +59,7 @@ export const GoldenKeyModal: React.FC<GoldenKeyModalProps> = ({ card, onConfirm 
               <span className="text-xs text-amber-400 font-bold tracking-wide uppercase">
                 {card.subtitle}
               </span>
-              {isEscapeCard && (
+              {isInventoryCard && (
                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-500/30 text-purple-200 border border-purple-400/40">
                   📦 보관 아이템
                 </span>
@@ -78,6 +80,15 @@ export const GoldenKeyModal: React.FC<GoldenKeyModalProps> = ({ card, onConfirm 
                 </span>
               </div>
             )}
+
+            {isFreePassCard && (
+              <div className="mt-2 text-xs text-purple-300 bg-purple-950/40 p-2.5 rounded-xl border border-purple-500/30 text-left flex items-start gap-2">
+                <PackagePlus className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
+                <span>
+                  <strong>인벤토리 보관:</strong> 지금 즉시 소모되지 않으며, 플레이어 인벤토리에 보관됩니다. 추후 상대방 도시에 도착했을 때 <strong>[통과권 사용 (0원)]</strong> 버튼을 눌러 통행료를 면제받을 수 있습니다.
+                </span>
+              </div>
+            )}
           </div>
 
           {card.amount && (
@@ -95,7 +106,7 @@ export const GoldenKeyModal: React.FC<GoldenKeyModalProps> = ({ card, onConfirm 
             id="golden-key-confirm-button"
             onClick={onConfirm}
             className={`w-full py-3.5 px-4 rounded-xl font-display font-black text-base shadow-lg cursor-pointer flex items-center justify-center gap-2 transition-all ${
-              isEscapeCard
+              isInventoryCard
                 ? 'bg-gradient-to-r from-purple-500 via-indigo-500 to-purple-600 hover:from-purple-400 hover:to-indigo-400 text-white shadow-purple-500/30 border border-purple-300'
                 : 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 hover:from-amber-400 hover:to-yellow-300 text-slate-950 shadow-amber-500/30 border border-amber-200'
             }`}
@@ -104,6 +115,11 @@ export const GoldenKeyModal: React.FC<GoldenKeyModalProps> = ({ card, onConfirm 
               <>
                 <PackagePlus className="w-5 h-5" />
                 <span>🛶 탈출권 보관함에 넣기</span>
+              </>
+            ) : isFreePassCard ? (
+              <>
+                <PackagePlus className="w-5 h-5" />
+                <span>🎫 무료 통과권 보관함에 넣기</span>
               </>
             ) : (
               <>

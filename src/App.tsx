@@ -194,6 +194,8 @@ export default function App() {
   const isMultiplayerRef = useRef<boolean>(isMultiplayer);
   const myPlayerIndexRef = useRef<number>(myPlayerIndex);
   const handledInviteRoomRef = useRef<string | null>(null);
+  const socialFundRef = useRef<number>(socialFund);
+  const goldenKeyRolledDoubleRef = useRef<boolean>(false);
 
   useEffect(() => { playersRef.current = players; }, [players]);
   useEffect(() => { cellsRef.current = cells; }, [cells]);
@@ -203,6 +205,7 @@ export default function App() {
   useEffect(() => { currentRoomRef.current = currentRoom; }, [currentRoom]);
   useEffect(() => { isMultiplayerRef.current = isMultiplayer; }, [isMultiplayer]);
   useEffect(() => { myPlayerIndexRef.current = myPlayerIndex; }, [myPlayerIndex]);
+  useEffect(() => { socialFundRef.current = socialFund; }, [socialFund]);
 
   // Decision Notice Helper (Visible in multiplayer top HUD and synchronized)
   const setDecisionNotice = useCallback((notice: string | null) => {
@@ -259,6 +262,7 @@ export default function App() {
       setTurnCount(incomingState.turnCount);
     }
     if (incomingState.socialFund !== undefined) {
+      socialFundRef.current = incomingState.socialFund;
       setSocialFund(incomingState.socialFund);
     }
     if (incomingState.remainingSeconds !== undefined) {
@@ -463,6 +467,10 @@ export default function App() {
       defaultObserverDetail = `${playersRef.current[activePlayerIndexRef.current]?.name}님이 부채 해결을 진행 중입니다.`;
     } else if (effectiveActiveModal === 'start_upgrade') {
       defaultObserverDetail = `${playersRef.current[activePlayerIndexRef.current]?.name}님이 출발점 원격 증축을 검토하고 있습니다.`;
+    } else if (effectiveActiveModal === 'force_sell_land') {
+      defaultObserverDetail = `${playersRef.current[activePlayerIndexRef.current]?.name}님이 강제 매각할 토지를 선택하고 있습니다.`;
+    } else if (effectiveActiveModal === 'force_sell_building') {
+      defaultObserverDetail = `${playersRef.current[activePlayerIndexRef.current]?.name}님이 강제 철거 매각할 건물을 선택하고 있습니다.`;
     }
 
     const effectiveObserverModal = (overrides && 'activeObserverModal' in overrides)
@@ -482,7 +490,7 @@ export default function App() {
       cells: cellsRef.current,
       activePlayerIndex: activePlayerIndexRef.current,
       turnCount,
-      socialFund,
+      socialFund: socialFundRef.current,
       currentDice,
       lastDice,
       isDouble,
@@ -709,6 +717,7 @@ export default function App() {
       setActivePlayerIndex(0);
       activePlayerIndexRef.current = 0;
       setTurnCount(1);
+      socialFundRef.current = 50;
       setSocialFund(50);
       setGameConfig(prev => ({
         ...prev,
@@ -1411,28 +1420,30 @@ export default function App() {
 
     // 3. Social Fund
     if (space.type === 'fund') {
-      if (socialFund > 0) {
+      const currentFund = socialFundRef.current;
+      if (currentFund > 0) {
         soundManager.playCashGain();
-        addLog(player.id, `🏦 사회복지기금 접수처에 도착! 누적된 ${socialFund}만 원 전액을 수령합니다!`, 'event');
+        addLog(player.id, `🏦 사회복지기금 접수처에 도착! 누적된 ${currentFund}만 원 전액을 수령합니다!`, 'event');
         triggerBroadcast({
           category: 'fund',
           playerId: player.id,
           playerName: player.name,
           playerColor: player.color,
           isAI: player.isAI,
-          title: `🏦 [사회복지기금 접수처] 잭팟 수령! (+${socialFund}만 원)`,
-          detail: `누적된 사회복지기금 ${socialFund}만 원 전액을 ${player.name}님이 수령했습니다!`,
-          badge: `잭팟 +${socialFund}만`,
+          title: `🏦 [사회복지기금 접수처] 잭팟 수령! (+${currentFund}만 원)`,
+          detail: `누적된 사회복지기금 ${currentFund}만 원 전액을 ${player.name}님이 수령했습니다!`,
+          badge: `잭팟 +${currentFund}만`,
           badgeColor: 'emerald',
         });
-        showFloatingEffect(player.id, socialFund, true);
-        const reward = socialFund;
+        showFloatingEffect(player.id, currentFund, true);
+        socialFundRef.current = 0;
         setSocialFund(0);
         setPlayers(prev => {
-          const next = prev.map(p => p.id === player.id ? { ...p, money: p.money + reward } : p);
-          playersRef.current = next;
-          return updateTotalAssets(next, cellsRef.current);
+          const next = prev.map(p => p.id === player.id ? { ...p, money: p.money + currentFund } : p);
+          playersRef.current = updateTotalAssets(next, cellsRef.current);
+          return playersRef.current;
         });
+        broadcastSyncState({ socialFund: 0 });
       } else {
         addLog(player.id, `🏦 사회복지기금 접수처에 도착했지만 누적 기금이 없습니다.`, 'event');
         triggerBroadcast({
@@ -1453,7 +1464,47 @@ export default function App() {
 
     // 4. Tax
     if (space.type === 'tax') {
-      const taxAmount = Math.max(15, Math.floor(player.totalAssets * 0.1));
+      const latestTaxPayer = playersRef.current.find(p => p.id === player.id) || validatedPlayer;
+      const taxAmount = Math.max(15, Math.floor(latestTaxPayer.totalAssets * 0.1));
+      if (latestTaxPayer.money < taxAmount) {
+        const debtAmount = taxAmount - latestTaxPayer.money;
+        setDebtModalData({
+          payer: latestTaxPayer,
+          debtAmount,
+          totalRequiredAmount: taxAmount,
+          recipient: null,
+          reasonText: `[국세청] 재산세 ${taxAmount}만 원 납부 부족`,
+          rolledDouble: rolledDoubleParam,
+          onSuccess: (updatedPayer) => {
+            const nextFund = socialFundRef.current + taxAmount;
+            socialFundRef.current = nextFund;
+            setSocialFund(nextFund);
+            showFloatingEffect(updatedPayer.id, taxAmount, false);
+            setPlayers(prev => {
+              const next = prev.map(p => p.id === updatedPayer.id ? updatedPayer : p);
+              playersRef.current = updateTotalAssets(next, cellsRef.current);
+              return playersRef.current;
+            });
+            const taxNotice = `💸 [${updatedPayer.name}] 님이 국세청 재산세 ${taxAmount}만 원을 정산 완납했습니다.`;
+            addLog(updatedPayer.id, `💸 ${updatedPayer.name}가 국세청 재산세 ${taxAmount}만 원을 납부했습니다.`, 'event');
+            setDecisionNotice(taxNotice);
+            setActiveModal(null);
+            setDebtModalData(null);
+            broadcastSyncState({
+              socialFund: nextFund,
+              activeModal: null,
+              activeObserverModal: null,
+              activeObserverDetail: '',
+              lastDecisionNotice: taxNotice,
+            });
+            registerTimer(() => endTurn(rolledDoubleParam, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+          },
+        });
+        setActiveModal('debt');
+        broadcastSyncState({ activeModal: 'debt' });
+        return;
+      }
+
       soundManager.playTollPenalty();
       addLog(player.id, `💸 국세청 국세 납부! 재산세 ${taxAmount}만 원을 납부했습니다.`, 'toll');
       triggerBroadcast({
@@ -1468,12 +1519,15 @@ export default function App() {
         badgeColor: 'rose',
       });
       showFloatingEffect(player.id, taxAmount, false);
-      setSocialFund(prev => prev + taxAmount);
+      const nextFund = socialFundRef.current + taxAmount;
+      socialFundRef.current = nextFund;
+      setSocialFund(nextFund);
       setPlayers(prev => {
         const next = prev.map(p => p.id === player.id ? { ...p, money: p.money - taxAmount } : p);
-        playersRef.current = next;
-        return updateTotalAssets(next, cellsRef.current);
+        playersRef.current = updateTotalAssets(next, cellsRef.current);
+        return playersRef.current;
       });
+      broadcastSyncState({ socialFund: nextFund });
       registerTimer(() => endTurn(rolledDoubleParam, currentTurnSeq), speedConfig.modalActionDelayMs, currentTurnSeq);
       return;
     }
@@ -1489,6 +1543,18 @@ export default function App() {
         rolledDouble: rolledDoubleParam,
       });
       soundManager.playGoldenKey();
+      addLog(player.id, `🔑 황금열쇠 찬스! [${card.title}] 카드를 뽑았습니다.`, 'golden_key');
+      triggerBroadcast({
+        category: 'golden_key',
+        playerId: player.id,
+        playerName: player.name,
+        playerColor: player.color,
+        isAI: player.isAI,
+        title: `🔑 [황금열쇠 찬스] [${card.title}]`,
+        detail: card.description,
+        badge: '황금열쇠',
+        badgeColor: 'amber',
+      });
       setActiveModal('golden_key');
       broadcastSyncState({ activeModal: 'golden_key' });
       return;
@@ -1564,11 +1630,12 @@ export default function App() {
   // Confirm Property Purchase / Upgrade
   const confirmPurchase = (
     buildings: { hasVilla: boolean; hasBuilding: boolean; hasHotel: boolean; isLandmark: boolean },
-    cost: number
+    cost: number,
+    targetSpaceId?: number
   ) => {
     const currentSeq = turnSeqRef.current;
     const activeP = playersRef.current[activePlayerIndexRef.current];
-    const space = BOARD_SPACES[activeP.pos];
+    const space = BOARD_SPACES[targetSpaceId !== undefined ? targetSpaceId : activeP.pos];
     if (!space) return;
 
     soundManager.playBuildingBuild(false);
@@ -1668,12 +1735,15 @@ export default function App() {
               if (updatedOwner && p.id === updatedOwner.id) return updatedOwner;
               return p;
             });
-            playersRef.current = next;
-            return updateTotalAssets(next, cellsRef.current);
+            playersRef.current = updateTotalAssets(next, cellsRef.current);
+            return playersRef.current;
           });
-          const tollNotice = `💸 [${updatedPayer.name}] 님이 [${space.name}] 통행료를 정산하고 위기를 모면했습니다.`;
+          showFloatingEffect(updatedPayer.id, toll, false);
+          showFloatingEffect(owner.id, toll, true);
+          const tollNotice = `💸 [${updatedPayer.name}] 님이 [${space.name}] 통행료 ${toll}만 원을 정산하고 위기를 모면했습니다.`;
           setDecisionNotice(tollNotice);
           setActiveModal(null);
+          setDebtModalData(null);
           broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: tollNotice });
           registerTimer(() => endTurn(isDouble, currentSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentSeq);
         },
@@ -1815,10 +1885,271 @@ export default function App() {
     registerTimer(() => endTurn(isDouble, currentSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentSeq);
   };
 
+  // Handle confirming force sell land (Golden Key #15)
+  const handleConfirmForceSellLand = (
+    spaceId: number,
+    refundAmount: number,
+    playerOverride?: Player,
+    currentTurnSeq?: number,
+    rolledDoubleOverride?: boolean
+  ) => {
+    const seq = currentTurnSeq ?? turnSeqRef.current;
+    const player = playerOverride || playersRef.current[activePlayerIndexRef.current];
+    const space = BOARD_SPACES[spaceId];
+    if (!player || !space) return;
+
+    const shouldKeepDouble = rolledDoubleOverride !== undefined ? rolledDoubleOverride : goldenKeyRolledDoubleRef.current;
+    soundManager.playCashGain();
+    showFloatingEffect(player.id, refundAmount, true);
+
+    const nextCells: Record<number, CellState> = {
+      ...cellsRef.current,
+      [spaceId]: {
+        owner: null,
+        buildings: { hasVilla: false, hasBuilding: false, hasHotel: false, isLandmark: false },
+        currentToll: 0,
+      },
+    };
+    cellsRef.current = nextCells;
+    setCells(nextCells);
+
+    const nextPlayersRaw = playersRef.current.map(p =>
+      p.id === player.id ? { ...p, money: p.money + refundAmount } : p
+    );
+    const nextPlayers = updateTotalAssets(nextPlayersRaw, nextCells);
+    playersRef.current = nextPlayers;
+    setPlayers(nextPlayers);
+
+    const notice = `🏚️ [${player.name}] 님이 황금열쇠 강제 매각으로 [${space.name}] 토지를 매각하여 +${refundAmount}만 원을 환급받았습니다.`;
+    addLog(player.id, `🏚️ ${player.name}가 [${space.name}] 토지를 강제 매각하여 +${refundAmount}만 원을 환급받았습니다.`, 'golden_key');
+    triggerBroadcast({
+      category: 'golden_key',
+      playerId: player.id,
+      playerName: player.name,
+      playerColor: player.color,
+      isAI: player.isAI,
+      title: `🏚️ [소유 토지 강제 매각] [${space.name}] (+${refundAmount}만)`,
+      detail: `${player.name}님이 [${space.name}] 토지를 은행에 매각하고 ${refundAmount}만 원을 환급받았습니다.`,
+      badge: `매각 +${refundAmount}만`,
+      badgeColor: 'amber',
+    });
+
+    setActiveModal(null);
+    setDecisionNotice(notice);
+    broadcastSyncState({
+      cells: nextCells,
+      players: nextPlayers,
+      activeModal: null,
+      activeObserverModal: null,
+      activeObserverDetail: '',
+      lastDecisionNotice: notice,
+    });
+    registerTimer(() => endTurn(shouldKeepDouble, seq), Math.max(3000, speedConfig.modalActionDelayMs), seq);
+  };
+
+  // Handle confirming force sell building (Golden Key #16)
+  const handleConfirmForceSellBuilding = (
+    spaceId: number,
+    buildingType: ForceSellTargetBuilding,
+    refundAmount: number,
+    playerOverride?: Player,
+    currentTurnSeq?: number,
+    rolledDoubleOverride?: boolean
+  ) => {
+    const seq = currentTurnSeq ?? turnSeqRef.current;
+    const player = playerOverride || playersRef.current[activePlayerIndexRef.current];
+    const space = BOARD_SPACES[spaceId];
+    const cell = cellsRef.current[spaceId];
+    if (!player || !space || !cell) return;
+
+    const shouldKeepDouble = rolledDoubleOverride !== undefined ? rolledDoubleOverride : goldenKeyRolledDoubleRef.current;
+    soundManager.playCashGain();
+    showFloatingEffect(player.id, refundAmount, true);
+
+    const updatedBuildings = { ...cell.buildings };
+    let bName = '건물';
+    if (buildingType === 'landmark') {
+      updatedBuildings.isLandmark = false;
+      bName = '👑 랜드마크';
+    } else if (buildingType === 'hotel') {
+      updatedBuildings.hasHotel = false;
+      bName = '🏨 호텔';
+    } else if (buildingType === 'building') {
+      updatedBuildings.hasBuilding = false;
+      bName = '🏢 빌딩';
+    } else if (buildingType === 'villa') {
+      updatedBuildings.hasVilla = false;
+      bName = '🏡 별장';
+    }
+
+    const calculatedToll = calculateToll(space, updatedBuildings);
+    const nextCells: Record<number, CellState> = {
+      ...cellsRef.current,
+      [spaceId]: {
+        ...cell,
+        buildings: updatedBuildings,
+        currentToll: calculatedToll,
+      },
+    };
+    cellsRef.current = nextCells;
+    setCells(nextCells);
+
+    const nextPlayersRaw = playersRef.current.map(p =>
+      p.id === player.id ? { ...p, money: p.money + refundAmount } : p
+    );
+    const nextPlayers = updateTotalAssets(nextPlayersRaw, nextCells);
+    playersRef.current = nextPlayers;
+    setPlayers(nextPlayers);
+
+    const notice = `🏗️ [${player.name}] 님이 황금열쇠 강제 철거로 [${space.name}]의 ${bName}을(를) 매각하여 +${refundAmount}만 원을 환급받았습니다.`;
+    addLog(player.id, `🏗️ ${player.name}가 [${space.name}]의 ${bName}을(를) 강제 철거 매각하여 +${refundAmount}만 원을 환급받았습니다.`, 'golden_key');
+    triggerBroadcast({
+      category: 'golden_key',
+      playerId: player.id,
+      playerName: player.name,
+      playerColor: player.color,
+      isAI: player.isAI,
+      title: `🏗️ [건물 강제 매각] [${space.name}] ${bName} 철거 (+${refundAmount}만)`,
+      detail: `${player.name}님이 건물을 매각하여 환급을 받았습니다. (새 통행료: ${calculatedToll}만 원)`,
+      badge: `철거 +${refundAmount}만`,
+      badgeColor: 'amber',
+    });
+
+    setActiveModal(null);
+    setDecisionNotice(notice);
+    broadcastSyncState({
+      cells: nextCells,
+      players: nextPlayers,
+      activeModal: null,
+      activeObserverModal: null,
+      activeObserverDetail: '',
+      lastDecisionNotice: notice,
+    });
+    registerTimer(() => endTurn(shouldKeepDouble, seq), Math.max(3000, speedConfig.modalActionDelayMs), seq);
+  };
+
+  // Golden Key Payment / Donation Helper with Debt Resolution Support
+  const executeGoldenKeyPayment = (
+    payer: Player,
+    amount: number,
+    isDonation: boolean,
+    card: GoldenKeyCard,
+    currentTurnSeq: number,
+    rolledDouble: boolean
+  ) => {
+    const labelPrefix = isDonation ? '기부' : '납부';
+    if (payer.money >= amount) {
+      soundManager.playTollPenalty();
+      showFloatingEffect(payer.id, amount, false);
+      const nextFund = socialFundRef.current + amount;
+      socialFundRef.current = nextFund;
+      setSocialFund(nextFund);
+
+      const nextPlayersRaw = playersRef.current.map(p =>
+        p.id === payer.id ? { ...p, money: p.money - amount } : p
+      );
+      const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+      playersRef.current = nextPlayers;
+      setPlayers(nextPlayers);
+
+      addLog(payer.id, `${isDonation ? '💖' : '⚠️'} 황금열쇠 [${card.title}]: -${amount}만 원 ${labelPrefix} (사회복지기금 적립)`, 'golden_key');
+      triggerBroadcast({
+        category: 'golden_key',
+        playerId: payer.id,
+        playerName: payer.name,
+        playerColor: payer.color,
+        isAI: payer.isAI,
+        title: `${isDonation ? '💖' : '⚠️'} 황금열쇠 [${card.title}] (-${amount}만 원)`,
+        detail: `${payer.name}님이 사회복지기금으로 ${amount}만 원을 ${isDonation ? '후원' : '납부'}했습니다.`,
+        badge: isDonation ? '황금열쇠 기부' : '황금열쇠 납부',
+        badgeColor: isDonation ? 'amber' : 'rose',
+      });
+      const notice = `${isDonation ? '💖' : '⚠️'} [${payer.name}] 님이 황금열쇠 [${card.title}]로 ${amount}만 원을 사회복지기금에 ${isDonation ? '후원' : '납부'}했습니다.`;
+      setDecisionNotice(notice);
+      broadcastSyncState({
+        players: nextPlayers,
+        socialFund: nextFund,
+        activeModal: null,
+        activeObserverModal: null,
+        activeObserverDetail: '',
+        lastDecisionNotice: notice,
+      });
+      registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+      return;
+    }
+
+    // Insufficient cash -> EmergencyDebtModal (for human) or auto-bankruptcy/loan (for AI)
+    const debtAmount = amount - payer.money;
+    if (payer.isAI) {
+      if ((payer.debt || 0) === 0) {
+        const nextFund = socialFundRef.current + amount;
+        socialFundRef.current = nextFund;
+        setSocialFund(nextFund);
+        const nextPlayersRaw = playersRef.current.map(p =>
+          p.id === payer.id ? { ...p, money: 0, debt: (p.debt || 0) + debtAmount, hasUsedLoan: true } : p
+        );
+        const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+        playersRef.current = nextPlayers;
+        setPlayers(nextPlayers);
+        showFloatingEffect(payer.id, amount, false);
+        addLog(payer.id, `💳 ${payer.name}가 긴급 대출로 [${card.title}] ${amount}만 원을 완납했습니다.`, 'golden_key');
+        const notice = `💳 [${payer.name}] 님이 긴급 대출로 황금열쇠 [${card.title}] ${amount}만 원을 납부했습니다.`;
+        setDecisionNotice(notice);
+        broadcastSyncState({ players: nextPlayers, socialFund: nextFund, activeModal: null, lastDecisionNotice: notice });
+        registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+      } else {
+        const bankruptList = playersRef.current.map(p => p.id === payer.id ? { ...p, money: -1 } : p);
+        checkGameOver(bankruptList);
+      }
+      return;
+    }
+
+    setDebtModalData({
+      payer,
+      debtAmount,
+      totalRequiredAmount: amount,
+      recipient: null,
+      reasonText: `황금열쇠 [${card.title}] ${amount}만 원 ${labelPrefix} 부족`,
+      rolledDouble,
+      onSuccess: (updatedPayer) => {
+        const nextFund = socialFundRef.current + amount;
+        socialFundRef.current = nextFund;
+        setSocialFund(nextFund);
+        showFloatingEffect(updatedPayer.id, amount, false);
+        const nextPlayersRaw = playersRef.current.map(p =>
+          p.id === updatedPayer.id ? updatedPayer : p
+        );
+        const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+        playersRef.current = nextPlayers;
+        setPlayers(nextPlayers);
+
+        const notice = `💸 [${updatedPayer.name}] 님이 구제 조치를 통해 황금열쇠 [${card.title}] ${amount}만 원을 완납했습니다.`;
+        addLog(updatedPayer.id, `💸 ${updatedPayer.name}가 [${card.title}] ${amount}만 원을 완납했습니다. (사회복지기금 적립)`, 'golden_key');
+        setDecisionNotice(notice);
+        setActiveModal(null);
+        setDebtModalData(null);
+        broadcastSyncState({
+          cells: cellsRef.current,
+          players: nextPlayers,
+          socialFund: nextFund,
+          activeModal: null,
+          activeObserverModal: null,
+          activeObserverDetail: '',
+          lastDecisionNotice: notice,
+        });
+        registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+      },
+    });
+    setActiveModal('debt');
+    broadcastSyncState({ activeModal: 'debt' });
+  };
+
   // Apply Golden Key Card
   const applyGoldenKey = () => {
     if (!goldenKeyContext) return;
     const { card, player, currentTurnSeq, rolledDouble } = goldenKeyContext;
+    const latestPlayer = playersRef.current.find(p => p.id === player.id) || player;
+    goldenKeyRolledDoubleRef.current = rolledDouble;
     setActiveModal(null);
 
     let decisionNotice = '';
@@ -1826,111 +2157,301 @@ export default function App() {
     // Apply card logic
     if (card.type === 'money_gain' && card.amount) {
       soundManager.playCashGain();
-      showFloatingEffect(player.id, card.amount, true);
-      setPlayers(prev => {
-        const next = prev.map(p => p.id === player.id ? { ...p, money: p.money + card.amount! } : p);
-        playersRef.current = next;
-        return updateTotalAssets(next, cellsRef.current);
-      });
-      addLog(player.id, `✨ 황금열쇠 [${card.title}]: +${card.amount}만 원 획득`, 'event');
+      showFloatingEffect(latestPlayer.id, card.amount, true);
+      const nextPlayersRaw = playersRef.current.map(p =>
+        p.id === latestPlayer.id ? { ...p, money: p.money + card.amount! } : p
+      );
+      const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+      playersRef.current = nextPlayers;
+      setPlayers(nextPlayers);
+
+      addLog(latestPlayer.id, `✨ 황금열쇠 [${card.title}]: +${card.amount}만 원 획득`, 'golden_key');
       triggerBroadcast({
         category: 'golden_key',
-        playerId: player.id,
-        playerName: player.name,
-        playerColor: player.color,
-        isAI: player.isAI,
+        playerId: latestPlayer.id,
+        playerName: latestPlayer.name,
+        playerColor: latestPlayer.color,
+        isAI: latestPlayer.isAI,
         title: `✨ 황금열쇠 [${card.title}] 당첨! (+${card.amount}만 원)`,
-        detail: `${player.name}님이 행운의 지원금 +${card.amount}만 원을 수령했습니다!`,
+        detail: `${latestPlayer.name}님이 행운의 지원금 +${card.amount}만 원을 수령했습니다!`,
         badge: '황금열쇠 상금',
         badgeColor: 'amber',
       });
-      decisionNotice = `✨ [${player.name}] 님이 황금열쇠 [${card.title}] 당첨으로 +${card.amount}만 원을 획득했습니다!`;
+      decisionNotice = `✨ [${latestPlayer.name}] 님이 황금열쇠 [${card.title}] 당첨으로 +${card.amount}만 원을 획득했습니다!`;
+      setDecisionNotice(decisionNotice);
+      broadcastSyncState({ players: nextPlayers, activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
       registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
-    } else if (card.type === 'money_loss' && card.amount) {
-      soundManager.playTollPenalty();
-      showFloatingEffect(player.id, card.amount, false);
-      setSocialFund(prev => prev + card.amount!);
-      setPlayers(prev => {
-        const next = prev.map(p => p.id === player.id ? { ...p, money: p.money - card.amount! } : p);
-        playersRef.current = next;
-        return updateTotalAssets(next, cellsRef.current);
+    } else if (card.type === 'money_loss') {
+      executeGoldenKeyPayment(latestPlayer, card.amount ?? 20, false, card, currentTurnSeq, rolledDouble);
+    } else if (card.type === 'donation') {
+      executeGoldenKeyPayment(latestPlayer, card.amount ?? 15, true, card, currentTurnSeq, rolledDouble);
+    } else if (card.type === 'jackpot') {
+      const pot = socialFundRef.current;
+      if (pot > 0) {
+        soundManager.playCashGain();
+        socialFundRef.current = 0;
+        setSocialFund(0);
+        showFloatingEffect(latestPlayer.id, pot, true);
+        const nextPlayersRaw = playersRef.current.map(p =>
+          p.id === latestPlayer.id ? { ...p, money: p.money + pot } : p
+        );
+        const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+        playersRef.current = nextPlayers;
+        setPlayers(nextPlayers);
+
+        addLog(latestPlayer.id, `🏦 황금열쇠 [${card.title}]: 누적 사회복지기금 +${pot}만 원 전액 수령!`, 'golden_key');
+        triggerBroadcast({
+          category: 'golden_key',
+          playerId: latestPlayer.id,
+          playerName: latestPlayer.name,
+          playerColor: latestPlayer.color,
+          isAI: latestPlayer.isAI,
+          title: `🏦 사회복지기금 대박 수령! (+${pot}만 원)`,
+          detail: `${latestPlayer.name}님이 누적된 사회복지기금 ${pot}만 원 전액을 수령했습니다!`,
+          badge: `대박 +${pot}만`,
+          badgeColor: 'emerald',
+        });
+        decisionNotice = `🏦 [${latestPlayer.name}] 님이 황금열쇠 [${card.title}]로 사회복지기금 +${pot}만 원 전액을 수령했습니다!`;
+      } else {
+        addLog(latestPlayer.id, `🏦 황금열쇠 [${card.title}]: 현재 누적된 사회복지기금이 0만 원입니다.`, 'golden_key');
+        triggerBroadcast({
+          category: 'golden_key',
+          playerId: latestPlayer.id,
+          playerName: latestPlayer.name,
+          playerColor: latestPlayer.color,
+          isAI: latestPlayer.isAI,
+          title: `🏦 [${card.title}] 누적 기금 0원`,
+          detail: '현재 적립된 사회복지기금이 없어 지급받을 금액이 없습니다.',
+          badge: '기금 0원',
+          badgeColor: 'slate',
+        });
+        decisionNotice = `🏦 [${latestPlayer.name}] 님이 사회복지기금 전액 수령 카드를 뽑았으나 누적 기금이 0원입니다.`;
+      }
+      setDecisionNotice(decisionNotice);
+      broadcastSyncState({
+        players: playersRef.current,
+        socialFund: socialFundRef.current,
+        activeModal: null,
+        activeObserverModal: null,
+        activeObserverDetail: '',
+        lastDecisionNotice: decisionNotice,
       });
-      addLog(player.id, `⚠️ 황금열쇠 [${card.title}]: -${card.amount}만 원 지출 (기금 적립)`, 'event');
-      triggerBroadcast({
-        category: 'toll_paid',
-        playerId: player.id,
-        playerName: player.name,
-        playerColor: player.color,
-        isAI: player.isAI,
-        title: `⚠️ 황금열쇠 [${card.title}] (-${card.amount}만 원)`,
-        detail: `${player.name}님이 사회복지기금으로 -${card.amount}만 원을 납부했습니다.`,
-        badge: '황금열쇠 납부',
-        badgeColor: 'rose',
-      });
-      decisionNotice = `⚠️ [${player.name}] 님이 황금열쇠 [${card.title}]로 -${card.amount}만 원을 납부했습니다.`;
       registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
-    } else if (card.type === 'free_pass') {
+    } else if (card.type === 'free_pass_card' || (card.type as string) === 'free_pass') {
       soundManager.playGoldenKey();
-      setPlayers(prev => {
-        const next = prev.map(p => p.id === player.id ? { ...p, freePassCards: p.freePassCards + 1 } : p);
-        playersRef.current = next;
-        return next;
-      });
-      addLog(player.id, `🎟️ 황금열쇠 [${card.title}]: 상대 땅 1회 무료 통과권 획득!`, 'event');
+      const nextCount = (latestPlayer.freePassCards || 0) + 1;
+      const nextPlayers = playersRef.current.map(p =>
+        p.id === latestPlayer.id ? { ...p, freePassCards: nextCount } : p
+      );
+      playersRef.current = nextPlayers;
+      setPlayers(nextPlayers);
+
+      addLog(latestPlayer.id, `🎫 황금열쇠 [${card.title}]: 상대 땅 1회 무료 통과권 획득! (보유: ${nextCount}장)`, 'golden_key');
       triggerBroadcast({
         category: 'golden_key',
-        playerId: player.id,
-        playerName: player.name,
-        playerColor: player.color,
-        isAI: player.isAI,
-        title: `🎟️ 황금열쇠 [${card.title}] 획득!`,
-        detail: `${player.name}님이 상대방 토지 1회 무료 통과권을 획득했습니다!`,
-        badge: '무료 통과권',
-        badgeColor: 'emerald',
+        playerId: latestPlayer.id,
+        playerName: latestPlayer.name,
+        playerColor: latestPlayer.color,
+        isAI: latestPlayer.isAI,
+        title: `🎫 황금열쇠 [${card.title}] 획득!`,
+        detail: `${latestPlayer.name}님이 상대방 토지 1회 무료 통과권을 인벤토리에 보관했습니다!`,
+        badge: '무료 통과권 +1',
+        badgeColor: 'purple',
       });
-      decisionNotice = `🎟️ [${player.name}] 님이 황금열쇠 [${card.title}] 무료 통과권을 획득했습니다!`;
+      decisionNotice = `🎫 [${latestPlayer.name}] 님이 황금열쇠 [${card.title}] 무료 통과권을 획득했습니다! (보유: ${nextCount}장)`;
+      setDecisionNotice(decisionNotice);
+      broadcastSyncState({ players: nextPlayers, activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
       registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
     } else if (card.type === 'escape_card') {
       soundManager.playGoldenKey();
-      setPlayers(prev => {
-        const next = prev.map(p => p.id === player.id ? { ...p, hasIslandEscapeCard: p.hasIslandEscapeCard + 1 } : p);
-        playersRef.current = next;
-        return next;
-      });
-      addLog(player.id, `🚢 황금열쇠 [${card.title}]: 무인도 탈출선 티켓 획득!`, 'event');
+      const nextCount = (latestPlayer.hasIslandEscapeCard || 0) + 1;
+      const nextPlayers = playersRef.current.map(p =>
+        p.id === latestPlayer.id ? { ...p, hasIslandEscapeCard: nextCount } : p
+      );
+      playersRef.current = nextPlayers;
+      setPlayers(nextPlayers);
+
+      addLog(latestPlayer.id, `🛶 황금열쇠 [${card.title}]: 무인도 탈출권 획득! (보유: ${nextCount}장)`, 'golden_key');
       triggerBroadcast({
         category: 'golden_key',
-        playerId: player.id,
-        playerName: player.name,
-        playerColor: player.color,
-        isAI: player.isAI,
-        title: `🚢 황금열쇠 [${card.title}] 획득!`,
-        detail: `${player.name}님이 무인도 탈출선 티켓을 획득했습니다!`,
-        badge: '무인도 탈출선',
-        badgeColor: 'emerald',
+        playerId: latestPlayer.id,
+        playerName: latestPlayer.name,
+        playerColor: latestPlayer.color,
+        isAI: latestPlayer.isAI,
+        title: `🛶 황금열쇠 [${card.title}] 획득!`,
+        detail: `${latestPlayer.name}님이 무인도 탈출권을 인벤토리에 보관했습니다!`,
+        badge: '무인도 탈출권 +1',
+        badgeColor: 'purple',
       });
-      decisionNotice = `🚢 [${player.name}] 님이 황금열쇠 [${card.title}] 무인도 탈출선 티켓을 획득했습니다!`;
+      decisionNotice = `🛶 [${latestPlayer.name}] 님이 황금열쇠 [${card.title}] 무인도 탈출권을 획득했습니다! (보유: ${nextCount}장)`;
+      setDecisionNotice(decisionNotice);
+      broadcastSyncState({ players: nextPlayers, activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
       registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+    } else if (card.type === 'force_sell_land') {
+      const ownedLands = BOARD_SPACES.filter(s => cellsRef.current[s.id]?.owner === latestPlayer.id);
+      if (ownedLands.length === 0) {
+        addLog(latestPlayer.id, `🏚️ ${latestPlayer.name}는 소유한 땅이 없어 [소유 토지 강제 매각]이 패스되었습니다.`, 'golden_key');
+        triggerBroadcast({
+          category: 'golden_key',
+          playerId: latestPlayer.id,
+          playerName: latestPlayer.name,
+          playerColor: latestPlayer.color,
+          isAI: latestPlayer.isAI,
+          title: `🏚️ [소유 토지 강제 매각] 소유 땅 없음 (패스)`,
+          detail: `${latestPlayer.name}님이 소유한 토지가 없어 매각 없이 지나갑니다.`,
+          badge: '매각 패스',
+          badgeColor: 'slate',
+        });
+        decisionNotice = `🏚️ [${latestPlayer.name}] 님이 소유한 토지가 없어 [소유 토지 강제 매각]이 패스되었습니다.`;
+        setDecisionNotice(decisionNotice);
+        broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
+        registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+      } else if (latestPlayer.isAI) {
+        const targetLand = [...ownedLands].sort((a, b) => {
+          const valA = calculateSpaceValue(a, cellsRef.current[a.id]?.buildings || { hasVilla: false, hasBuilding: false, hasHotel: false, isLandmark: false });
+          const valB = calculateSpaceValue(b, cellsRef.current[b.id]?.buildings || { hasVilla: false, hasBuilding: false, hasHotel: false, isLandmark: false });
+          return valA - valB;
+        })[0];
+        const refund = calculateSpaceValue(targetLand, cellsRef.current[targetLand.id]?.buildings || { hasVilla: false, hasBuilding: false, hasHotel: false, isLandmark: false });
+        handleConfirmForceSellLand(targetLand.id, refund, latestPlayer, currentTurnSeq, rolledDouble);
+      } else {
+        setActiveModal('force_sell_land');
+        broadcastSyncState({ activeModal: 'force_sell_land' });
+      }
+    } else if (card.type === 'force_sell_building') {
+      const landsWithBuildings = BOARD_SPACES.filter(s => {
+        const c = cellsRef.current[s.id];
+        return c?.owner === latestPlayer.id && (c.buildings.hasVilla || c.buildings.hasBuilding || c.buildings.hasHotel || c.buildings.isLandmark);
+      });
+      if (landsWithBuildings.length === 0) {
+        addLog(latestPlayer.id, `🏗️ ${latestPlayer.name}는 소유한 건물이 없어 [소유 건물 강제 철거 매각]이 패스되었습니다.`, 'golden_key');
+        triggerBroadcast({
+          category: 'golden_key',
+          playerId: latestPlayer.id,
+          playerName: latestPlayer.name,
+          playerColor: latestPlayer.color,
+          isAI: latestPlayer.isAI,
+          title: `🏗️ [소유 건물 강제 매각] 소유 건물 없음 (패스)`,
+          detail: `${latestPlayer.name}님이 소유한 건물이 없어 철거 없이 지나갑니다.`,
+          badge: '철거 패스',
+          badgeColor: 'slate',
+        });
+        decisionNotice = `🏗️ [${latestPlayer.name}] 님이 소유한 건물이 없어 [소유 건물 강제 철거 매각]이 패스되었습니다.`;
+        setDecisionNotice(decisionNotice);
+        broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
+        registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
+      } else if (latestPlayer.isAI) {
+        const targetSpace = landsWithBuildings[0];
+        const cell = cellsRef.current[targetSpace.id];
+        let bType: ForceSellTargetBuilding = 'villa';
+        let refund = targetSpace.villaPrice || Math.round((targetSpace.price || 0) * 0.5);
+        if (cell.buildings.isLandmark) {
+          bType = 'landmark';
+          refund = targetSpace.landmarkPrice || Math.round((targetSpace.price || 0) * 1.5);
+        } else if (cell.buildings.hasVilla) {
+          bType = 'villa';
+          refund = targetSpace.villaPrice || Math.round((targetSpace.price || 0) * 0.5);
+        } else if (cell.buildings.hasBuilding) {
+          bType = 'building';
+          refund = targetSpace.buildingPrice || (targetSpace.price || 0);
+        } else if (cell.buildings.hasHotel) {
+          bType = 'hotel';
+          refund = targetSpace.hotelPrice || Math.round((targetSpace.price || 0) * 1.5);
+        }
+        handleConfirmForceSellBuilding(targetSpace.id, bType, refund, latestPlayer, currentTurnSeq, rolledDouble);
+      } else {
+        setActiveModal('force_sell_building');
+        broadcastSyncState({ activeModal: 'force_sell_building' });
+      }
     } else if (card.type === 'move_start') {
+      const bonus = card.amount ?? 30;
       soundManager.playCashGain();
-      decisionNotice = `🚩 [${player.name}] 님이 황금열쇠 카드로 출발점으로 즉시 이동합니다!`;
-      warpToDestination(0);
+      showFloatingEffect(latestPlayer.id, bonus, true);
+      const nextPlayersRaw = playersRef.current.map(p =>
+        p.id === latestPlayer.id ? { ...p, money: p.money + bonus } : p
+      );
+      const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+      playersRef.current = nextPlayers;
+      setPlayers(nextPlayers);
+
+      addLog(latestPlayer.id, `🚀 황금열쇠 [${card.title}]: 출발점으로 즉시 이동 및 보너스 월급 +${bonus}만 원 지급!`, 'golden_key');
+      decisionNotice = `🚀 [${latestPlayer.name}] 님이 황금열쇠 [${card.title}]로 출발점으로 이동하여 보너스 +${bonus}만 원을 받았습니다!`;
+      setDecisionNotice(decisionNotice);
+      warpToDestination(card.targetPos ?? 0, rolledDouble, {
+        title: `🚀 [출발점으로 직행] 보너스 +${bonus}만 원!`,
+        detail: `${latestPlayer.name}님이 보너스 월급 +${bonus}만 원을 받고 출발점으로 즉시 이동했습니다!`,
+        badge: `월급 +${bonus}만`,
+        badgeColor: 'emerald',
+        lastDecisionNotice: decisionNotice,
+      });
     } else if (card.type === 'move_island') {
-      decisionNotice = `🏝️ [${player.name}] 님이 황금열쇠 카드로 무인도로 강제 이동되었습니다!`;
-      warpToDestination(card.targetPos ?? 10);
+      const targetIslandPos = card.targetPos ?? 10;
+      soundManager.playTollPenalty();
+      setDoubleCount(0);
+      doubleCountRef.current = 0;
+      setIsDouble(false);
+      rolledDoubleRef.current = false;
+
+      const nextPlayersRaw = playersRef.current.map(p =>
+        p.id === latestPlayer.id
+          ? { ...p, pos: targetIslandPos, prevPos: latestPlayer.pos, islandTurnsLeft: 3, spaceTravelQueued: false }
+          : p
+      );
+      const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+      playersRef.current = nextPlayers;
+      setPlayers(nextPlayers);
+
+      addLog(latestPlayer.id, `⛈️ 황금열쇠 [${card.title}]: 무인도로 강제 이송되었습니다! (3턴 격리)`, 'golden_key');
+      triggerBroadcast({
+        category: 'island',
+        playerId: latestPlayer.id,
+        playerName: latestPlayer.name,
+        playerColor: latestPlayer.color,
+        isAI: latestPlayer.isAI,
+        title: `⛈️ 폭풍우 발생! 무인도로 강제 이송!`,
+        detail: `${latestPlayer.name}님이 거센 폭풍우를 만나 무인도로 표류했습니다. (3턴 격리)`,
+        badge: '무인도 3턴',
+        badgeColor: 'indigo',
+      });
+      decisionNotice = `🏝️ [${latestPlayer.name}] 님이 황금열쇠 카드로 무인도로 강제 이송되었습니다! (3턴 격리)`;
+      setDecisionNotice(decisionNotice);
+      broadcastSyncState({
+        players: nextPlayers,
+        isDouble: false,
+        doubleCount: 0,
+        activeModal: null,
+        activeObserverModal: null,
+        activeObserverDetail: '',
+        lastDecisionNotice: decisionNotice,
+      });
+      registerTimer(() => endTurn(false, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
     } else if (card.type === 'move_space') {
-      decisionNotice = `🛸 [${player.name}] 님이 황금열쇠 카드로 우주정거장으로 이동합니다!`;
-      warpToDestination(card.targetPos ?? 20);
+      decisionNotice = `🛸 [${latestPlayer.name}] 님이 황금열쇠 [${card.title}] 카드로 우주정거장으로 즉시 이동합니다!`;
+      setDecisionNotice(decisionNotice);
+      warpToDestination(card.targetPos ?? 20, false, {
+        title: `🛸 [우주여행 초대권] 우주정거장 직행!`,
+        detail: `${latestPlayer.name}님이 NASA 특별 초청으로 우주정거장에 즉시 도착했습니다!`,
+        badge: '우주정거장 이동',
+        badgeColor: 'purple',
+        lastDecisionNotice: decisionNotice,
+      });
     } else {
       registerTimer(() => endTurn(rolledDouble, currentTurnSeq), Math.max(3000, speedConfig.modalActionDelayMs), currentTurnSeq);
     }
-
-    setDecisionNotice(decisionNotice);
-    broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '', lastDecisionNotice: decisionNotice });
   };
 
   // Warp to Destination (Space Travel or Golden Key teleport)
-  const warpToDestination = (destPos: number) => {
+  const warpToDestination = (
+    destPos: number,
+    rolledDoubleOnArrival: boolean = false,
+    broadcastOverride?: {
+      title?: string;
+      detail?: string;
+      badge?: string;
+      badgeColor?: BoardBroadcastMessage['badgeColor'];
+      lastDecisionNotice?: string;
+    }
+  ) => {
     const currentSeq = turnSeqRef.current;
     const activeP = playersRef.current[activePlayerIndexRef.current];
     if (!activeP) return;
@@ -1945,23 +2466,30 @@ export default function App() {
       playerName: activeP.name,
       playerColor: activeP.color,
       isAI: activeP.isAI,
-      title: `🛸 [${BOARD_SPACES[destPos].name}] 워프 이동 완료!`,
-      detail: `${activeP.name}님이 우주여행 워프 기술로 즉시 목적지에 도착했습니다!`,
-      badge: '워프 완료',
-      badgeColor: 'purple',
+      title: broadcastOverride?.title || `🛸 [${BOARD_SPACES[destPos].name}] 워프 이동 완료!`,
+      detail: broadcastOverride?.detail || `${activeP.name}님이 우주여행 워프 기술로 즉시 목적지에 도착했습니다!`,
+      badge: broadcastOverride?.badge || '워프 완료',
+      badgeColor: broadcastOverride?.badgeColor || 'purple',
     });
 
-    setPlayers(prev => {
-      const next = prev.map(p => p.id === activeP.id ? { ...p, pos: destPos, spaceTravelQueued: false } : p);
-      playersRef.current = next;
-      return next;
-    });
+    const nextPlayersRaw = playersRef.current.map(p =>
+      p.id === activeP.id ? { ...p, pos: destPos, prevPos: activeP.pos, spaceTravelQueued: false } : p
+    );
+    const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+    playersRef.current = nextPlayers;
+    setPlayers(nextPlayers);
 
-    broadcastSyncState({ activeModal: null, activeObserverModal: null, activeObserverDetail: '' });
+    broadcastSyncState({
+      players: nextPlayers,
+      activeModal: null,
+      activeObserverModal: null,
+      activeObserverDetail: '',
+      ...(broadcastOverride?.lastDecisionNotice !== undefined ? { lastDecisionNotice: broadcastOverride.lastDecisionNotice } : {}),
+    });
 
     registerTimer(() => {
       const latestPlayer = playersRef.current.find(p => p.id === activeP.id) || { ...activeP, pos: destPos, spaceTravelQueued: false };
-      handleSpaceAction(latestPlayer, BOARD_SPACES[destPos], currentSeq, false);
+      handleSpaceAction(latestPlayer, BOARD_SPACES[destPos], currentSeq, rolledDoubleOnArrival);
     }, speedConfig.modalActionDelayMs, currentSeq);
   };
 
@@ -1973,7 +2501,7 @@ export default function App() {
 
   // Start Tile Remote Upgrade
   const handleConfirmStartUpgrade = (spaceId: number, newBuildings: any, cost: number) => {
-    confirmPurchase(newBuildings, cost);
+    confirmPurchase(newBuildings, cost, spaceId);
   };
 
   // Island Escape Actions
@@ -2205,104 +2733,104 @@ export default function App() {
   };
 
   // Debt & Loan confirmation
-  const handleConfirmLoan = () => {
+  const handleConfirmLoan = (loanAmountParam: number) => {
     if (!debtModalData) return;
-    const activeP = debtModalData.payer;
-    const loanAmount = 100;
+    const { payer, debtAmount, totalRequiredAmount, recipient, onSuccess } = debtModalData;
+    const loanAmount = loanAmountParam || debtAmount;
+    const fullAmount = totalRequiredAmount || (payer.money + debtAmount);
+
     soundManager.playCashGain();
-    showFloatingEffect(activeP.id, loanAmount, true);
+    const currentP = playersRef.current.find(p => p.id === payer.id) || payer;
 
     const updatedPayer: Player = {
-      ...activeP,
-      money: activeP.money + loanAmount,
-      debt: (activeP.debt || 0) + loanAmount,
+      ...currentP,
+      money: 0,
+      debt: (currentP.debt || 0) + loanAmount,
       hasUsedLoan: true,
     };
 
-    setPlayers(prev => {
-      const next = prev.map(p => p.id === activeP.id ? updatedPayer : p);
-      playersRef.current = next;
-      return updateTotalAssets(next, cellsRef.current);
-    });
+    const updatedRecipient: Player | null = recipient ? {
+      ...recipient,
+      money: recipient.money + fullAmount,
+    } : null;
 
-    const loanNotice = `🏦 [${activeP.name}] 님이 긴급 대출 ${loanAmount}만 원을 받았습니다.`;
-    addLog(activeP.id, `🏦 ${activeP.name}가 긴급 대출 ${loanAmount}만 원을 받았습니다.`, 'event');
+    const loanNotice = `🏦 [${payer.name}] 님이 긴급 대출 ${loanAmount}만 원을 실행하여 ${fullAmount}만 원을 완납했습니다.`;
+    addLog(payer.id, `🏦 ${payer.name}가 긴급 대출 ${loanAmount}만 원을 받아 부족금을 완납했습니다.`, 'event');
     triggerBroadcast({
       category: 'fund',
-      playerId: activeP.id,
-      playerName: activeP.name,
-      playerColor: activeP.color,
-      isAI: activeP.isAI,
+      playerId: payer.id,
+      playerName: payer.name,
+      playerColor: payer.color,
+      isAI: payer.isAI,
       title: `🏦 [긴급 대출 실행] +${loanAmount}만 원`,
-      detail: `${activeP.name}님이 은행 긴급 대출로 파산 위기를 넘겼습니다.`,
+      detail: `${payer.name}님이 은행 긴급 대출로 파산 위기를 넘겼습니다.`,
       badge: '대출 실행',
       badgeColor: 'amber',
     });
     setDecisionNotice(loanNotice);
-    debtModalData.onSuccess(updatedPayer, debtModalData.recipient);
+    onSuccess(updatedPayer, updatedRecipient);
   };
 
   const handleConfirmSellProperties = (salePlans: PropertySalePlan[], totalRefund: number) => {
     if (!debtModalData) return;
-    const activeP = debtModalData.payer;
+    const { payer, debtAmount, totalRequiredAmount, recipient, onSuccess } = debtModalData;
+    const fullAmount = totalRequiredAmount || (payer.money + debtAmount);
+
     soundManager.playCashGain();
-    showFloatingEffect(activeP.id, totalRefund, true);
 
-    setCells(prev => {
-      const next = { ...prev };
-      salePlans.forEach(plan => {
-        if (plan.sellLand) {
-          next[plan.spaceId] = {
-            owner: null,
-            buildings: { hasVilla: false, hasBuilding: false, hasHotel: false, isLandmark: false },
-            currentToll: 0,
+    const nextCells: Record<number, CellState> = { ...cellsRef.current };
+    salePlans.forEach(plan => {
+      if (plan.sellLand) {
+        nextCells[plan.spaceId] = {
+          owner: null,
+          buildings: { hasVilla: false, hasBuilding: false, hasHotel: false, isLandmark: false },
+          currentToll: 0,
+        };
+      } else {
+        const currentCell = nextCells[plan.spaceId];
+        if (currentCell) {
+          const nextBuildings = { ...currentCell.buildings };
+          if (plan.soldBuildings.includes('villa')) nextBuildings.hasVilla = false;
+          if (plan.soldBuildings.includes('building')) nextBuildings.hasBuilding = false;
+          if (plan.soldBuildings.includes('hotel')) nextBuildings.hasHotel = false;
+          if (plan.soldBuildings.includes('landmark')) nextBuildings.isLandmark = false;
+          nextCells[plan.spaceId] = {
+            ...currentCell,
+            buildings: nextBuildings,
+            currentToll: calculateToll(BOARD_SPACES[plan.spaceId], nextBuildings),
           };
-        } else {
-          const currentCell = next[plan.spaceId];
-          if (currentCell) {
-            const nextBuildings = { ...currentCell.buildings };
-            if (plan.soldBuildings.includes('villa')) nextBuildings.hasVilla = false;
-            if (plan.soldBuildings.includes('building')) nextBuildings.hasBuilding = false;
-            if (plan.soldBuildings.includes('hotel')) nextBuildings.hasHotel = false;
-            if (plan.soldBuildings.includes('landmark')) nextBuildings.isLandmark = false;
-            next[plan.spaceId] = {
-              ...currentCell,
-              buildings: nextBuildings,
-              currentToll: calculateToll(BOARD_SPACES[plan.spaceId], nextBuildings),
-            };
-          }
         }
-      });
-      cellsRef.current = next;
-      return next;
+      }
     });
+    cellsRef.current = nextCells;
+    setCells(nextCells);
 
+    const remainingMoney = (payer.money + totalRefund) - fullAmount;
+    const currentP = playersRef.current.find(p => p.id === payer.id) || payer;
     const updatedPayer: Player = {
-      ...activeP,
-      money: activeP.money + totalRefund,
+      ...currentP,
+      money: remainingMoney,
     };
+    const updatedRecipient: Player | null = recipient ? {
+      ...recipient,
+      money: recipient.money + fullAmount,
+    } : null;
 
-    setPlayers(prev => {
-      const next = prev.map(p => p.id === activeP.id ? updatedPayer : p);
-      playersRef.current = next;
-      return updateTotalAssets(next, cellsRef.current);
-    });
-
-    const sellNotice = `🏛️ [${activeP.name}] 님이 부동산 ${salePlans.length}건을 매각하여 ${totalRefund}만 원을 확보했습니다.`;
-    addLog(activeP.id, `🏛️ ${activeP.name}가 부동산 ${salePlans.length}건을 매각하여 ${totalRefund}만 원을 확보했습니다.`, 'event');
+    const sellNotice = `🏛️ [${payer.name}] 님이 부동산 ${salePlans.length}건을 매각하여 +${totalRefund}만 원을 확보하고 완납했습니다.`;
+    addLog(payer.id, `🏛️ ${payer.name}가 부동산 ${salePlans.length}건을 매각하여 +${totalRefund}만 원을 확보했습니다.`, 'event');
     triggerBroadcast({
       category: 'purchase',
-      playerId: activeP.id,
-      playerName: activeP.name,
-      playerColor: activeP.color,
-      isAI: activeP.isAI,
+      playerId: payer.id,
+      playerName: payer.name,
+      playerColor: payer.color,
+      isAI: payer.isAI,
       title: `🏛️ [부동산 매각] +${totalRefund}만 원 확보`,
-      detail: `${activeP.name}님이 부동산을 긴급 처분하여 부채를 변제했습니다.`,
+      detail: `${payer.name}님이 부동산을 긴급 처분하여 부채를 변제했습니다.`,
       badge: '자산 매각',
       badgeColor: 'slate',
     });
     setDecisionNotice(sellNotice);
-    debtModalData.onSuccess(updatedPayer, debtModalData.recipient);
+    onSuccess(updatedPayer, updatedRecipient);
   };
 
   const handleVoluntaryBankruptcy = () => {
@@ -2416,6 +2944,7 @@ export default function App() {
     setActivePlayerIndex(0);
     activePlayerIndexRef.current = 0;
     setTurnCount(1);
+    socialFundRef.current = 50;
     setSocialFund(50);
 
     if (config.timeLimitMinutes) {
@@ -3044,6 +3573,30 @@ export default function App() {
                 setActiveModal(null);
                 broadcastSyncState({ activeModal: null });
               }}
+            />
+          )}
+
+          {/* Force Sell Land Modal */}
+          {activeModal === 'force_sell_land' && !activePlayer.isAI && (
+            <ForceSellModal
+              mode="land"
+              player={activePlayer}
+              spaces={BOARD_SPACES}
+              cells={cells}
+              onConfirmSellLand={(spaceId, refund) => handleConfirmForceSellLand(spaceId, refund)}
+              onConfirmSellBuilding={() => {}}
+            />
+          )}
+
+          {/* Force Sell Building Modal */}
+          {activeModal === 'force_sell_building' && !activePlayer.isAI && (
+            <ForceSellModal
+              mode="building"
+              player={activePlayer}
+              spaces={BOARD_SPACES}
+              cells={cells}
+              onConfirmSellLand={() => {}}
+              onConfirmSellBuilding={(spaceId, bType, refund) => handleConfirmForceSellBuilding(spaceId, bType, refund)}
             />
           )}
         </>
