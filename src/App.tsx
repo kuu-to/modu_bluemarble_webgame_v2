@@ -1401,6 +1401,37 @@ export default function App() {
           return;
         }
 
+        if (isDoubleVal && doubleCountVal >= 3) {
+          soundManager.playTollPenalty();
+          setIsRolling(false);
+          setIsTurnBusy(false);
+          setDoubleCount(0);
+          doubleCountRef.current = 0;
+          setIsDouble(false);
+          rolledDoubleRef.current = false;
+          if (activeP) {
+            addLog(activeP.id, `🚨 3회 연속 더블 발생! [${activeP.name}]님이 무인도로 강제 이송 조치됩니다.`, 'event');
+            triggerBroadcast({
+              category: 'island',
+              playerId: activeP.id,
+              playerName: activeP.name,
+              playerColor: activeP.color,
+              isAI: activeP.isAI,
+              title: `🚨 3회 연속 더블! 무인도 강제 이송!`,
+              detail: `${activeP.name}님이 주사위 [${dice[0]}, ${dice[1]}]로 3회 연속 더블이 나와 무인도에 3턴 동안 격리됩니다.`,
+              badge: '무인도 수감',
+              badgeColor: 'indigo',
+            }, false);
+            const nextPlayersRaw = playersRef.current.map(p =>
+              p.id === activeP.id ? { ...p, pos: 10, prevPos: p.pos, islandTurnsLeft: 3, spaceTravelQueued: false } : p
+            );
+            const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+            playersRef.current = nextPlayers;
+            setPlayers(nextPlayers);
+          }
+          return;
+        }
+
         if (activeP) {
           addLog(activeP.id, `🎲 ${activeP.name} 주사위 [${dice[0]} + ${dice[1]} = ${total}] 굴림${isDoubleVal ? ' (더블!)' : ''}`, 'roll');
           triggerBroadcast({
@@ -1555,6 +1586,50 @@ export default function App() {
         rolledDoubleRef.current = rolledDoubleVal;
         setDoubleCount(nextDoubleCount);
         doubleCountRef.current = nextDoubleCount;
+
+        if (rolledDoubleVal && nextDoubleCount >= 3) {
+          soundManager.playTollPenalty();
+          const penaltyNotice = `🚨 [${activePlayer.name}] 님이 3회 연속 더블([${d1}, ${d2}])로 무인도에 강제 이송되었습니다! (3턴 격리)`;
+          addLog(activePlayer.id, `🚨 3회 연속 더블 발생! [${activePlayer.name}]님이 무인도로 강제 이송 조치됩니다.`, 'event');
+          triggerBroadcast({
+            category: 'island',
+            playerId: activePlayer.id,
+            playerName: activePlayer.name,
+            playerColor: activePlayer.color,
+            isAI: activePlayer.isAI,
+            title: `🚨 3회 연속 더블! 무인도 강제 이송!`,
+            detail: `${activePlayer.name}님이 주사위 [${d1}, ${d2}]로 3회 연속 더블이 나와 무인도에 3턴 동안 격리됩니다.`,
+            badge: '무인도 수감',
+            badgeColor: 'indigo',
+          });
+
+          const nextPlayersRaw = playersRef.current.map(p =>
+            p.id === activePlayer.id ? { ...p, pos: 10, prevPos: p.pos, islandTurnsLeft: 3, spaceTravelQueued: false } : p
+          );
+          const nextPlayers = updateTotalAssets(nextPlayersRaw, cellsRef.current);
+          playersRef.current = nextPlayers;
+          setPlayers(nextPlayers);
+
+          setIsRolling(false);
+          setDoubleCount(0);
+          doubleCountRef.current = 0;
+          setIsDouble(false);
+          rolledDoubleRef.current = false;
+          setDecisionNotice(penaltyNotice);
+
+          broadcastSyncState({
+            players: nextPlayers,
+            isDouble: false,
+            doubleCount: 0,
+            activeModal: null,
+            activeObserverModal: null,
+            activeObserverDetail: '',
+            lastDecisionNotice: penaltyNotice,
+          });
+
+          registerTimer(() => endTurn(false, currentTurnSeq), Math.max(2200, speedConfig.modalActionDelayMs), currentTurnSeq);
+          return;
+        }
 
         if (rolledDoubleVal) {
           soundManager.playDoubleBonus();
